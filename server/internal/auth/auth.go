@@ -142,7 +142,7 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, clientI
 		return nil, nil, err
 	}
 
-	tokens, err := s.createSession(ctx, user, user.AuthProvider, userAgent, clientIP)
+	tokens, err := s.createSession(ctx, user, store.AuthProviderLocal, userAgent, clientIP)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -150,7 +150,7 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, clientI
 	s.logger.Info("login succeeded",
 		slog.String("user_id", user.ID.String()),
 		slog.String("email", email),
-		slog.String("auth_provider", user.AuthProvider),
+		slog.String("auth_provider", store.AuthProviderLocal),
 		slog.String("client_ip", clientIP),
 	)
 

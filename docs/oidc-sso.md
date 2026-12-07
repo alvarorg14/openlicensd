@@ -24,7 +24,7 @@ sequenceDiagram
 1. The user clicks **Sign in with SSO** on the login page (or navigates to `/api/v1/auth/oidc/login`).
 2. OpenLicensd redirects to your OIDC provider with PKCE, `state`, and `nonce`.
 3. After the user authenticates, the provider redirects back to `/api/v1/auth/oidc/callback`.
-4. OpenLicensd exchanges the code, verifies the ID token, provisions or links the user, and sets the same session cookies used by local login (`openlicensd_session` + `openlicensd_csrf`).
+4. OpenLicensd exchanges the code, verifies the ID token, resolves or provisions the user, and sets the same session cookies used by local login (`openlicensd_session` + `openlicensd_csrf`).
 5. The admin UI works identically regardless of how the user signed in.
 
 ## Redirect URI (most common misconfiguration)
@@ -56,7 +56,7 @@ Examples:
 | `OPENLICENSD_OIDC_SCOPES` | `openid,profile,email` | No | Comma-separated scopes |
 | `OPENLICENSD_OIDC_DEFAULT_ROLE` | `viewer` | No | Role for newly provisioned users (`admin`, `operator`, or `viewer`) |
 | `OPENLICENSD_OIDC_PROVIDER_NAME` | `SSO` | No | Button label on the login page |
-| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Comma-separated emails that receive `admin` on **first** SSO login |
+| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Google-authoritative emails that receive `admin` on **first** SSO login |
 | `OPENLICENSD_LOCAL_LOGIN_ENABLED` | `true` | No | Allow email/password login (`false` for SSO-only) |
 
 At least one of `OPENLICENSD_OIDC_ENABLED` or `OPENLICENSD_LOCAL_LOGIN_ENABLED` must be true.
@@ -78,17 +78,13 @@ OPENLICENSD_OIDC_ADMIN_EMAILS=admin@example.com
 
 On each successful SSO login, OpenLicensd verifies the ID token `email_verified` claim is `true` before provisioning. Missing or false values fail the login — unverified IdP emails cannot create users, mint admins, or link to existing accounts.
 
-After verification, OpenLicensd resolves the user in this order:
+After verification, OpenLicensd looks up the validated `(issuer, subject)` identity. If it does not exist, a new account is created with the configured default role. An existing account with the same email is a conflict, not an automatic link.
 
-1. **Existing SSO user** — match by `(auth_provider=oidc, external_id=<sub claim>)`.
-2. **Link by email** — if a user with the same verified email already exists (e.g. a local bootstrap admin), link the account by setting `auth_provider` and `external_id`. The existing password hash is preserved so local login still works when enabled.
-3. **Create** — new user with `password_hash = NULL`, default role, and `auth_provider = oidc`.
+**Roles are managed locally.** On account creation, `OPENLICENSD_OIDC_ADMIN_EMAILS` grants admin only for authoritative Google Gmail or hosted Workspace addresses. Existing roles are not changed on login. A provider-verified email alone does not establish authority for linking or administrative privileges.
 
-**Roles are managed locally.** New users get `OPENLICENSD_OIDC_DEFAULT_ROLE` unless their email is listed in `OPENLICENSD_OIDC_ADMIN_EMAILS` (admin at creation time only). Admins can change roles in the **Users** page; changes persist across logins.
+On login, OpenLicensd syncs the display name and, when present, the OIDC `picture` claim. Account email is updated only when Google is authoritative for the address. The `profile` scope is required for providers such as Google that include `picture` in the ID token.
 
-On each login, OpenLicensd also syncs the user's display name, email, and (when present) the OIDC `picture` claim into `users.picture_url`. The admin UI shows this photo in the user menu. The `profile` scope is required for providers such as Google that include `picture` in the ID token.
-
-**SSO-only bootstrap:** set `OPENLICENSD_LOCAL_LOGIN_ENABLED=false`, enable OIDC, and list initial admin emails in `OPENLICENSD_OIDC_ADMIN_EMAILS`. Those users receive `admin` on first login.
+For recovery, retain a local administrator. SSO-only setups must ensure an administrator can be provisioned under these rules without colliding with an existing local account.
 
 **Disabling users:** a disabled user cannot sign in via SSO or local login. All their sessions are revoked when disabled.
 
@@ -182,7 +178,7 @@ For `secret.mode: existing` or `externalSecrets`, ensure the Secret contains `OP
 | Session not set after SSO | `OPENLICENSD_COOKIE_SECURE=true` over plain HTTP | Use HTTPS in production, or set `OPENLICENSD_COOKIE_SECURE=false` for local HTTP only |
 | `invalid id token` / clock errors | Server clock skew | Sync NTP on the OpenLicensd host |
 | User created but wrong role | Default role or admin email list | Adjust `OPENLICENSD_OIDC_DEFAULT_ROLE` or `OPENLICENSD_OIDC_ADMIN_EMAILS`; change role in Users UI |
-| Locked out with SSO-only | No admin provisioned | Add your email to `OPENLICENSD_OIDC_ADMIN_EMAILS` or temporarily re-enable local login |
+| Locked out with SSO-only | No admin provisioned | Temporarily re-enable local login; admin email selectors require a Google-authoritative address |
 
 Callback failures log `oidc callback failed` with a `reason` attribute (`provider_error`, `state_missing`, `state_mismatch`, `nonce_missing`, `verifier_missing`, `code_missing`, `exchange_failed`, `email_unverified`, `user_resolution_failed`, `session_creation_failed`). The underlying error is not logged for `exchange_failed`, `email_unverified`, `user_resolution_failed`, or `session_creation_failed` — only the reason code.
 
@@ -190,10 +186,19 @@ For a full symptom table and log message reference, see [troubleshooting.md](tro
 
 ## Security notes
 
-- OpenLicensd requires `email_verified=true` in the ID token before linking or creating users. Configure your IdP to verify email addresses (for example, enable Keycloak's **Verify Email** required action). Microsoft Entra ID includes `email_verified: true` for verified tenant users by default.
+- OpenLicensd requires `email_verified=true` in the ID token before linking or creating users. Configure your IdP to verify email addresses (for example, enable Keycloak's **Verify Email** required action). Microsoft Entra ID may omit this claim and is not supported when it does.
 - Store `OPENLICENSD_OIDC_CLIENT_SECRET` in a secrets manager or Kubernetes Secret — never commit it to version control.
 - PKCE (`S256`) is used for the authorization code flow even with a confidential client.
 - OIDC flow cookies (`state`, `nonce`, PKCE verifier) are short-lived, `httpOnly`, and `SameSite=Lax` so they survive the cross-site redirect from the IdP.
 - Session cookies remain `SameSite=Strict` and `httpOnly`.
 - Keep at least one break-glass local admin (bootstrap account) when using SSO alongside local login.
 - Disabling a user revokes all active sessions immediately.
+
+
+## Upgrading existing OIDC identities
+
+OIDC identities are stored separately from users and identified by the validated issuer and subject. Historical records did not record their issuer. Before upgrading, back up PostgreSQL and confirm that **all** historical OIDC identities came from one issuer. Stop old replicas and prevent mixed-version authentication writes during the upgrade. For a Google-only installation set `OPENLICENSD_OIDC_LEGACY_ISSUER=https://accounts.google.com`, or set Helm `config.oidc.legacyIssuer` to that value. Other single-issuer installations must specify their own exact historical issuer. Do not infer it from the current provider. Installations with multiple historical issuers require an administrator-assisted database migration before upgrading.
+
+The backfill runs transactionally once and logs `legacy oidc identity migration completed` with the issuer and count. Verify existing user IDs, roles and login, then remove the setting. If identities are pending without a historical issuer, or migration fails, OIDC is disabled and local login remains available. If local login is disabled, startup fails with recovery instructions. Configure a local recovery administrator before upgrading where possible. Missing subjects or ownership conflicts require administrator repair. Back up before repair; never reassign identities by email. The migration setting can be supplied even when OIDC is disabled.
+
+Automatic email-based linking is disabled. A new identity whose email already belongs to an account cannot sign in until an administrator resolves the collision. Administrator email selectors and account email updates require an authoritative Google Gmail or hosted Workspace claim; verified email from other providers alone does not establish authority. Existing issuer-migrated users retain their roles. Rollback requires restoring a pre-upgrade backup or a separately validated compatibility migration; restoration can lose changes made since the backup.

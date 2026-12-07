@@ -697,7 +697,7 @@ func TestOIDCCallbackRejectsUnverifiedAdminEmail(t *testing.T) {
 	}
 }
 
-func TestOIDCCallbackLinksVerifiedLocalUser(t *testing.T) {
+func TestOIDCCallbackRejectsEmailCollision(t *testing.T) {
 	idp := newMockOIDCProvider(t, "callback-link-client")
 	redirectURL := "http://example.com/api/v1/auth/oidc/callback"
 	handler, st := setupOIDCTestEnv(t, idp, redirectURL)
@@ -723,29 +723,18 @@ func TestOIDCCallbackLinksVerifiedLocalUser(t *testing.T) {
 	if callbackRec.Code != http.StatusFound {
 		t.Fatalf("callback status=%d body=%s", callbackRec.Code, callbackRec.Body.String())
 	}
-	if loc := callbackRec.Header().Get("Location"); loc != "/licenses" {
+	if loc := callbackRec.Header().Get("Location"); loc != "/login?error=sso_failed" {
 		t.Fatalf("unexpected redirect %q", loc)
 	}
-
-	linked, err := st.GetUserByExternalID(ctx, store.AuthProviderOIDC, sub)
-	if err != nil {
-		t.Fatalf("get by external id: %v", err)
+	identity, err := st.GetIdentityByIssuerAndSubject(ctx, idp.issuer, sub)
+	if err != nil || identity != nil {
+		t.Fatalf("unexpected linked identity: %v, %v", identity, err)
 	}
-	if linked == nil || linked.ID != localUser.ID {
-		t.Fatalf("expected existing local user linked by verified email")
+	unchanged, err := st.GetUserByID(ctx, localUser.ID)
+	if err != nil || unchanged == nil || unchanged.PasswordHash == nil || unchanged.Role != store.RoleOperator || unchanged.AuthProvider != store.AuthProviderLocal {
+		t.Fatalf("local user changed: %+v, %v", unchanged, err)
 	}
-	if linked.AuthProvider != store.AuthProviderOIDC {
-		t.Fatalf("auth_provider=%q want oidc", linked.AuthProvider)
-	}
-	if linked.PasswordHash == nil || *linked.PasswordHash == "" {
-		t.Fatalf("expected password hash preserved after link")
-	}
-	if linked.Role != store.RoleOperator {
-		t.Fatalf("role=%q want operator preserved", linked.Role)
-	}
-
-	sessionCookie := findCookie(callbackRec.Result().Cookies(), auth.SessionCookieName)
-	if sessionCookie == nil {
-		t.Fatalf("expected session cookie")
+	if findCookie(callbackRec.Result().Cookies(), auth.SessionCookieName) != nil {
+		t.Fatal("unexpected session")
 	}
 }

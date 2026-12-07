@@ -22,6 +22,7 @@ type HarborConfig struct {
 }
 
 type OIDCConfig struct {
+	LegacyIssuer string
 	Enabled      bool
 	IssuerURL    string
 	ClientID     string
@@ -151,6 +152,7 @@ func Load() (*Config, error) {
 		},
 		OIDC: OIDCConfig{
 			Enabled:      env.boolEnv("OPENLICENSD_OIDC_ENABLED", false),
+			LegacyIssuer: os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
 			IssuerURL:    os.Getenv("OPENLICENSD_OIDC_ISSUER_URL"),
 			ClientID:     os.Getenv("OPENLICENSD_OIDC_CLIENT_ID"),
 			ClientSecret: os.Getenv("OPENLICENSD_OIDC_CLIENT_SECRET"),

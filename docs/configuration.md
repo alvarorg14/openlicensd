@@ -103,6 +103,7 @@ With the default `memory` backend, limits are per process — effective throughp
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `OPENLICENSD_OIDC_ENABLED` | `false` | No | Enable OIDC SSO |
+| `OPENLICENSD_OIDC_LEGACY_ISSUER` | — | No | One-time confirmed historical issuer for identity migration |
 | `OPENLICENSD_OIDC_ISSUER_URL` | — | Yes when enabled | OIDC issuer URL |
 | `OPENLICENSD_OIDC_CLIENT_ID` | — | Yes when enabled | OAuth client ID |
 | `OPENLICENSD_OIDC_CLIENT_SECRET` | — | Yes when enabled | OAuth client secret |
@@ -110,7 +111,7 @@ With the default `memory` backend, limits are per process — effective throughp
 | `OPENLICENSD_OIDC_SCOPES` | `openid,profile,email` | No | Comma-separated scopes |
 | `OPENLICENSD_OIDC_DEFAULT_ROLE` | `viewer` | No | Role for newly provisioned SSO users |
 | `OPENLICENSD_OIDC_PROVIDER_NAME` | `SSO` | No | SSO button label on the login page |
-| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Comma-separated emails that receive `admin` on first SSO login |
+| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Google-authoritative emails that receive `admin` on first SSO login |
 
 See [oidc-sso.md](oidc-sso.md) for provider setup walkthroughs and troubleshooting.
 
@@ -200,6 +201,7 @@ The defaults use a local PostgreSQL instance started by `make dev-db`.
 | `config.oidc.scopes` | `OPENLICENSD_OIDC_SCOPES` |
 | `config.oidc.defaultRole` | `OPENLICENSD_OIDC_DEFAULT_ROLE` |
 | `config.oidc.providerName` | `OPENLICENSD_OIDC_PROVIDER_NAME` |
+| `config.oidc.legacyIssuer` | `OPENLICENSD_OIDC_LEGACY_ISSUER` |
 | `config.oidc.adminEmails` | `OPENLICENSD_OIDC_ADMIN_EMAILS` |
 | `config.harbor.enabled` | `OPENLICENSD_HARBOR_ENABLED` |
 | `config.harbor.url` | `OPENLICENSD_HARBOR_URL` |
@@ -232,3 +234,5 @@ Set `secret.mode: existing` and `secret.existingSecret` to reference a pre-creat
 ### `externalSecrets`
 
 Set `secret.mode: externalSecrets` and configure `secret.externalSecrets.remoteRefs` to sync from an external secrets manager.
+
+`OPENLICENSD_OIDC_LEGACY_ISSUER` is an optional, one-time confirmed historical issuer for migrating existing OIDC identities. See [OIDC SSO](./oidc-sso.md#upgrading-existing-oidc-identities) before upgrading.

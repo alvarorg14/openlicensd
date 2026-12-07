@@ -160,45 +160,71 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) resolveOIDCUser(r *http.Request, claims *appoidc.Claims) (*store.User, error) {
 	ctx := r.Context()
 
-	user, err := s.store.GetUserByExternalID(ctx, store.AuthProviderOIDC, claims.Subject)
+	if claims.Issuer == "" || claims.Subject == "" {
+		return nil, fmt.Errorf("missing issuer or subject")
+	}
+	identity, err := s.store.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
 	if err != nil {
 		return nil, err
 	}
-
-	if user == nil {
-		existing, err := s.store.GetUserByEmail(ctx, claims.Email)
+	var user *store.User
+	if identity != nil {
+		user, err = s.store.GetUserByID(ctx, identity.UserID)
 		if err != nil {
 			return nil, err
 		}
-		if existing != nil {
-			user, err = s.store.LinkUserToProvider(ctx, existing.ID, store.AuthProviderOIDC, claims.Subject)
+	} else {
+		role := store.Role(s.cfg.OIDC.DefaultRole)
+		if claims.EmailAuthoritative && s.cfg.OIDC.IsAdminEmail(claims.Email) {
+			role = store.RoleAdmin
+		}
+		user, err = s.store.CreateUserWithIdentity(ctx, claims.Email, claims.Name, role, claims.Issuer, claims.Subject)
+		if err != nil {
+			// A concurrent login may have created this same identity. Never resolve by email.
+			identity, lookupErr := s.store.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if identity == nil {
+				return nil, err
+			}
+			user, err = s.store.GetUserByID(ctx, identity.UserID)
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
-
 	if user == nil {
-		role := store.Role(s.cfg.OIDC.DefaultRole)
-		if s.cfg.OIDC.IsAdminEmail(claims.Email) {
-			role = store.RoleAdmin
-		}
-		externalID := claims.Subject
-		user, err = s.store.CreateUser(ctx, claims.Email, claims.Name, nil, role, store.AuthProviderOIDC, &externalID)
-		if err != nil {
-			return nil, err
-		}
+		return nil, fmt.Errorf("identity user not found")
 	}
 
 	if user.DisabledAt != nil {
 		return nil, fmt.Errorf("user is disabled")
 	}
 
-	user, err = s.store.SyncUserProfile(ctx, user.ID, claims.Email, claims.Name, pictureURLPtr(claims.Picture))
+	email := user.Email
+	if claims.EmailAuthoritative {
+		email = claims.Email
+	}
+	user, err = s.store.SyncUserProfile(ctx, user.ID, email, claims.Name, pictureURLPtr(claims.Picture))
 	if err != nil {
 		return nil, err
 	}
 
+	identity, err = s.store.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if identity == nil {
+		return nil, fmt.Errorf("identity not found")
+	}
+	verified := true
+	if err = s.store.UpdateIdentityProfile(ctx, identity.ID, &claims.Email, &verified, nil); err != nil {
+		return nil, err
+	}
+	if err = s.store.UpdateIdentityLastLogin(ctx, identity.ID); err != nil {
+		return nil, err
+	}
 	return user, nil
 }
 

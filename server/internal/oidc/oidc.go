@@ -29,10 +29,12 @@ type Client struct {
 }
 
 type Claims struct {
-	Subject string
-	Email   string
-	Name    string
-	Picture string
+	Issuer             string
+	EmailAuthoritative bool
+	Subject            string
+	Email              string
+	Name               string
+	Picture            string
 }
 
 type idTokenClaims struct {
@@ -41,6 +43,7 @@ type idTokenClaims struct {
 	Name              string `json:"name"`
 	PreferredUsername string `json:"preferred_username"`
 	Picture           string `json:"picture"`
+	HostedDomain      string `json:"hd"`
 }
 
 func New(ctx context.Context, cfg Config) (*Client, error) {
@@ -119,10 +122,12 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*C
 	}
 
 	return &Claims{
-		Subject: idToken.Subject,
-		Email:   email,
-		Name:    name,
-		Picture: sanitizePictureURL(claims.Picture),
+		Issuer:             idToken.Issuer,
+		Subject:            idToken.Subject,
+		EmailAuthoritative: googleEmailAuthority(idToken.Issuer, email, claims.HostedDomain),
+		Email:              email,
+		Name:               name,
+		Picture:            sanitizePictureURL(claims.Picture),
 	}, nil
 }
 
@@ -138,4 +143,16 @@ func sanitizePictureURL(raw string) string {
 	}
 
 	return raw
+}
+
+// googleEmailAuthority accepts Gmail and Google Workspace addresses only.
+func googleEmailAuthority(issuer, email, hostedDomain string) bool {
+	if issuer != "https://accounts.google.com" {
+		return false
+	}
+	parts := strings.Split(email, "@")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	return parts[1] == "gmail.com" || (hostedDomain != "" && strings.EqualFold(parts[1], hostedDomain))
 }

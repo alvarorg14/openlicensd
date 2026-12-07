@@ -160,6 +160,7 @@ Do not commit version bumps to `main` after each publish.
 | `OPENLICENSD_RATE_LIMIT_IDLE_MINUTES` | `10` | Minutes before unused rate limit buckets are evicted |
 | `OPENLICENSD_RATE_LIMIT_FAIL_OPEN` | `true` | When `OPENLICENSD_RATE_LIMIT_BACKEND=postgres`, allow requests if the bucket store errors (`true`, default) or deny with `429` (`false`) |
 | `OPENLICENSD_OIDC_ENABLED` | `false` | Enable OIDC SSO |
+| `OPENLICENSD_OIDC_LEGACY_ISSUER` | — | One-time confirmed historical OIDC issuer for identity migration |
 | `OPENLICENSD_OIDC_ISSUER_URL` | — | OIDC issuer URL (required when enabled) |
 | `OPENLICENSD_OIDC_CLIENT_ID` | — | OAuth client ID (required when enabled) |
 | `OPENLICENSD_OIDC_CLIENT_SECRET` | — | OAuth client secret (required when enabled) |

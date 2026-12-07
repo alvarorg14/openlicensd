@@ -446,6 +446,9 @@
             "enabled": {
               "type": "boolean"
             },
+            "legacyIssuer": {
+              "type": "string"
+            },
             "issuerUrl": {
               "type": "string"
             },

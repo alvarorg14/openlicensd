@@ -53,6 +53,7 @@ data:
   OPENLICENSD_HARBOR_DEBUG: {{ .Values.config.harbor.debug | quote }}
   {{- end }}
   OPENLICENSD_OIDC_ENABLED: {{ .Values.config.oidc.enabled | quote }}
+  OPENLICENSD_OIDC_LEGACY_ISSUER: {{ .Values.config.oidc.legacyIssuer | quote }}
   {{- if .Values.config.oidc.enabled }}
   OPENLICENSD_OIDC_ISSUER_URL: {{ required "config.oidc.issuerUrl is required when config.oidc.enabled is true" .Values.config.oidc.issuerUrl | quote }}
   OPENLICENSD_OIDC_CLIENT_ID: {{ required "config.oidc.clientId is required when config.oidc.enabled is true" .Values.config.oidc.clientId | quote }}
