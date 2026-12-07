@@ -54,6 +54,26 @@ func main() {
 		os.Exit(1)
 	}
 
+	count, migrationErr := st.MigrateLegacyOIDC(ctx, cfg.OIDC.LegacyIssuer)
+	if migrationErr != nil {
+		logger.Error("legacy oidc identity migration unavailable", slog.Any("err", migrationErr))
+		localAvailable := false
+		if cfg.LocalLoginEnabled {
+			localAvailable, err = st.HasUsableLocalLogin(ctx)
+			if err != nil {
+				logger.Error("check local recovery login failed", slog.Any("err", err))
+				os.Exit(1)
+			}
+		}
+		if !localAvailable {
+			logger.Error("OIDC unavailable and no usable local login; configure the historical issuer or enable a recovery administrator")
+			os.Exit(1)
+		}
+		cfg.OIDC.Enabled = false
+	} else if count > 0 {
+		logger.Info("legacy oidc identity migration completed", slog.String("issuer", cfg.OIDC.LegacyIssuer), slog.Int64("migrated_identities", count))
+	}
+
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 

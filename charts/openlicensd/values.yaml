@@ -214,6 +214,8 @@ config:
   oidc:
     # -- Enable OIDC SSO (maps to OPENLICENSD_OIDC_ENABLED)
     enabled: false
+    # -- One-time confirmed historical issuer for OIDC identity migration
+    legacyIssuer: ""
     # -- OIDC issuer URL (maps to OPENLICENSD_OIDC_ISSUER_URL)
     issuerUrl: ""
     # -- OAuth client ID (maps to OPENLICENSD_OIDC_CLIENT_ID)

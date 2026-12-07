@@ -113,6 +113,7 @@ This chart may be installed as a Helm dependency. Parent charts often set shared
 | config.oidc.clientId | string | `""` | OAuth client ID (maps to OPENLICENSD_OIDC_CLIENT_ID) |
 | config.oidc.defaultRole | string | `"viewer"` | Default role for new SSO users (maps to OPENLICENSD_OIDC_DEFAULT_ROLE) |
 | config.oidc.enabled | bool | `false` | Enable OIDC SSO (maps to OPENLICENSD_OIDC_ENABLED) |
+| config.oidc.legacyIssuer | string | `""` | One-time confirmed historical issuer (maps to OPENLICENSD_OIDC_LEGACY_ISSUER) |
 | config.oidc.issuerUrl | string | `""` | OIDC issuer URL (maps to OPENLICENSD_OIDC_ISSUER_URL) |
 | config.oidc.providerName | string | `"SSO"` | SSO button label (maps to OPENLICENSD_OIDC_PROVIDER_NAME) |
 | config.oidc.redirectUrl | string | `""` | Callback URL registered with the IdP (maps to OPENLICENSD_OIDC_REDIRECT_URL) |

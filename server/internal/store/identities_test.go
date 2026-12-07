@@ -1,0 +1,138 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"sync"
+	"testing"
+
+	"github.com/alvarorg14/openlicensd/server/internal/config"
+	"github.com/alvarorg14/openlicensd/server/internal/store"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// A private schema makes it possible to exercise the one-time schema snapshot.
+func TestLegacyOIDCMigration(t *testing.T) {
+	ctx := context.Background()
+	rawURL := config.TestDatabaseURL(t)
+	conn, err := pgx.Connect(ctx, rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx) //nolint:errcheck
+	schema := "oidctest_" + uuid.New().String()[:8]
+	if _, err = conn.Exec(ctx, `CREATE SCHEMA `+pgx.Identifier{schema}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(ctx, `DROP SCHEMA `+pgx.Identifier{schema}.Sanitize()+` CASCADE`) //nolint:errcheck
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	st, err := store.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	subject := "legacy-subject"
+	hash := "existing-hash"
+	user, err := st.CreateUser(ctx, "legacy@example.com", "Legacy", &hash, store.RoleOperator, store.AuthProviderOIDC, &subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reapply the new schema migration after creating a legacy user, as on upgrade.
+	for _, table := range []string{"legacy_oidc_identities_pending", "legacy_oidc_migration", "user_identities"} {
+		if _, err = conn.Exec(ctx, `DROP TABLE `+pgx.Identifier{schema, table}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = conn.Exec(ctx, `DELETE FROM `+pgx.Identifier{schema, "schema_migrations"}.Sanitize()+` WHERE version='016_user_identities.sql'`); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.MigrateLegacyOIDC(ctx, ""); !errors.Is(err, store.ErrLegacyOIDCMigration) {
+		t.Fatalf("missing issuer: %v", err)
+	}
+	other, err := st.CreateUser(ctx, "other@example.com", "Other", nil, store.RoleViewer, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflict, err := st.CreateUserIdentity(ctx, store.UserIdentity{UserID: other.ID, ProviderID: "default", Issuer: "https://issuer.example", Subject: subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.MigrateLegacyOIDC(ctx, "https://issuer.example"); err == nil {
+		t.Fatal("expected ownership conflict")
+	}
+	if _, err = conn.Exec(ctx, `DELETE FROM `+pgx.Identifier{schema, "user_identities"}.Sanitize()+` WHERE id=$1`, conflict.ID); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, err := st.MigrateLegacyOIDC(ctx, "https://issuer.example"); errs <- err }()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://issuer.example", subject)
+	if err != nil || identity == nil || identity.UserID != user.ID || identity.EmailVerified != nil {
+		t.Fatalf("identity=%+v err=%v", identity, err)
+	}
+	saved, err := st.GetUserByID(ctx, user.ID)
+	if err != nil || saved.Role != user.Role || saved.PasswordHash == nil || *saved.PasswordHash != hash || saved.Email != user.Email {
+		t.Fatalf("user changed: %+v %v", saved, err)
+	}
+	if _, err = conn.Exec(ctx, `DELETE FROM `+pgx.Identifier{schema, "user_identities"}.Sanitize()+` WHERE id=$1`, identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.MigrateLegacyOIDC(ctx, "https://other.example"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err = st.GetIdentityByIssuerAndSubject(ctx, "https://issuer.example", subject)
+	if err != nil || identity != nil {
+		t.Fatalf("identity resurrected: %+v %v", identity, err)
+	}
+}
+
+func TestIssuerScopedIdentities(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	suffix := uuid.NewString()
+	subject := "subject-" + suffix
+	first, err := st.CreateUserWithIdentity(ctx, "first-"+suffix+"@example.com", "First", store.RoleViewer, "https://first.example", subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DeleteUser(ctx, first.ID) //nolint:errcheck
+	second, err := st.CreateUserWithIdentity(ctx, "second-"+suffix+"@example.com", "Second", store.RoleViewer, "https://second.example", subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DeleteUser(ctx, second.ID) //nolint:errcheck
+	for _, tc := range []struct {
+		issuer string
+		userID uuid.UUID
+	}{{"https://first.example", first.ID}, {"https://second.example", second.ID}} {
+		identity, err := st.GetIdentityByIssuerAndSubject(ctx, tc.issuer, subject)
+		if err != nil || identity == nil || identity.UserID != tc.userID {
+			t.Fatalf("identity=%+v err=%v", identity, err)
+		}
+	}
+	if _, err := st.CreateUserIdentity(ctx, store.UserIdentity{UserID: second.ID, ProviderID: "default", Issuer: "https://first.example", Subject: subject}); err == nil {
+		t.Fatal("identity ownership overwritten")
+	}
+}

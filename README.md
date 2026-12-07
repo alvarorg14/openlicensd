@@ -270,7 +270,7 @@ See [docs/harbor-registry-credentials.md](docs/harbor-registry-credentials.md) f
 
 ## 🔐 OIDC SSO
 
-When `OPENLICENSD_OIDC_ENABLED=true`, admins can sign in through any standards-compliant OIDC identity provider (Google, Entra ID, Keycloak, Okta, GitLab, and others). Users are provisioned on first login when the IdP issues `email_verified: true`; roles are managed locally in the admin UI.
+When `OPENLICENSD_OIDC_ENABLED=true`, admins can sign in through any standards-compliant OIDC identity provider (Google, Keycloak, Okta, GitLab, and others). Users are provisioned on first login when the IdP issues `email_verified: true`; roles are managed locally in the admin UI. Providers such as Microsoft Entra ID that omit `email_verified` cannot currently sign in.
 
 Register this redirect URI with your IdP:
 
@@ -356,3 +356,5 @@ Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 ---
 
 <sub>Made with ❤️ using Go, Vue, and PostgreSQL</sub>
+
+Existing OIDC deployments must confirm their historical issuer before upgrading to issuer-scoped identities; see the [OIDC migration guide](docs/oidc-sso.md#upgrading-existing-oidc-identities).
