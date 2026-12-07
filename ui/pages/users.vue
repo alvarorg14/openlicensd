@@ -62,7 +62,7 @@
           </template>
 
           <template #email-cell="{ row }">
-            <span class="text-toned">{{ row.original.email }}</span>
+            <span class="text-toned">{{ row.original.email || '—' }}</span>
           </template>
 
           <template #role-cell="{ row }">
@@ -214,7 +214,7 @@ const detailsItems = computed((): DetailItem[] => {
   }
   return [
     { label: 'Name', value: user.name },
-    { label: 'Email', value: user.email },
+    { label: 'Email', value: user.email || '—' },
     { label: 'Role', value: user.role },
     { label: 'Status', value: user.disabled_at ? 'Disabled' : 'Active' },
     { label: 'Auth provider', value: user.auth_provider },

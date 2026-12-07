@@ -113,6 +113,14 @@ This chart may be installed as a Helm dependency. Parent charts often set shared
 | config.oidc.clientId | string | `""` | OAuth client ID (maps to OPENLICENSD_OIDC_CLIENT_ID) |
 | config.oidc.defaultRole | string | `"viewer"` | Default role for new SSO users (maps to OPENLICENSD_OIDC_DEFAULT_ROLE) |
 | config.oidc.enabled | bool | `false` | Enable OIDC SSO (maps to OPENLICENSD_OIDC_ENABLED) |
+| config.oidc.providerType | string | `"generic"` | Provider adapter (`generic`, `google`, `entra`) |
+| config.oidc.identityPolicy | string | `"verified_email"` | Identity policy (`trusted_issuer` only for Entra) |
+| config.oidc.emailAuthority | string | `""` | Email authority; empty infers Google for the Google issuer |
+| config.oidc.tenantId | string | `""` | Entra tenant UUID |
+| config.oidc.autoProvision | bool | `true` | Provision new identities |
+| config.oidc.autoLinkByEmail | bool | `false` | Link eligible local accounts by authoritative verified email |
+| config.oidc.adminSubjects | string | `""` | Case-sensitive administrator subjects |
+| config.oidc.adminObjectIds | string | `""` | Entra administrator Object IDs |
 | config.oidc.legacyIssuer | string | `""` | One-time confirmed historical issuer (maps to OPENLICENSD_OIDC_LEGACY_ISSUER) |
 | config.oidc.issuerUrl | string | `""` | OIDC issuer URL (maps to OPENLICENSD_OIDC_ISSUER_URL) |
 | config.oidc.providerName | string | `"SSO"` | SSO button label (maps to OPENLICENSD_OIDC_PROVIDER_NAME) |

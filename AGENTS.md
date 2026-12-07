@@ -161,6 +161,14 @@ Do not commit version bumps to `main` after each publish.
 | `OPENLICENSD_RATE_LIMIT_FAIL_OPEN` | `true` | When `OPENLICENSD_RATE_LIMIT_BACKEND=postgres`, allow requests if the bucket store errors (`true`, default) or deny with `429` (`false`) |
 | `OPENLICENSD_OIDC_ENABLED` | `false` | Enable OIDC SSO |
 | `OPENLICENSD_OIDC_LEGACY_ISSUER` | — | One-time confirmed historical OIDC issuer for identity migration |
+| `OPENLICENSD_OIDC_PROVIDER_TYPE` | `generic` | OIDC provider adapter |
+| `OPENLICENSD_OIDC_IDENTITY_POLICY` | `verified_email` | Identity policy; `trusted_issuer` is Entra-only |
+| `OPENLICENSD_OIDC_EMAIL_AUTHORITY` | `none` | Email authority; Google inferred for Google issuer |
+| `OPENLICENSD_OIDC_TENANT_ID` | — | Entra tenant UUID |
+| `OPENLICENSD_OIDC_AUTO_PROVISION` | `true` | Provision new OIDC users |
+| `OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL` | `false` | Link eligible local accounts using authoritative email |
+| `OPENLICENSD_OIDC_ADMIN_SUBJECTS` | — | Administrator subject selectors |
+| `OPENLICENSD_OIDC_ADMIN_OBJECT_IDS` | — | Entra administrator Object IDs |
 | `OPENLICENSD_OIDC_ISSUER_URL` | — | OIDC issuer URL (required when enabled) |
 | `OPENLICENSD_OIDC_CLIENT_ID` | — | OAuth client ID (required when enabled) |
 | `OPENLICENSD_OIDC_CLIENT_SECRET` | — | OAuth client secret (required when enabled) |

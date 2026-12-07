@@ -446,6 +446,14 @@
             "enabled": {
               "type": "boolean"
             },
+            "providerType": {"type": "string"},
+            "identityPolicy": {"type": "string"},
+            "emailAuthority": {"type": "string"},
+            "tenantId": {"type": "string"},
+            "autoProvision": {"type": "boolean"},
+            "autoLinkByEmail": {"type": "boolean"},
+            "adminSubjects": {"type": "string"},
+            "adminObjectIds": {"type": "string"},
             "legacyIssuer": {
               "type": "string"
             },

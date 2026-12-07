@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -29,21 +30,23 @@ type Client struct {
 }
 
 type Claims struct {
-	Issuer             string
-	EmailAuthoritative bool
-	Subject            string
-	Email              string
-	Name               string
-	Picture            string
+	ProviderID, Issuer, Subject      string
+	Email                            string
+	EmailVerified                    *bool
+	Name, PreferredUsername, Picture string
+	TenantID, ObjectID, HostedDomain string
 }
 
 type idTokenClaims struct {
-	Email             string `json:"email"`
-	EmailVerified     bool   `json:"email_verified"`
-	Name              string `json:"name"`
-	PreferredUsername string `json:"preferred_username"`
-	Picture           string `json:"picture"`
-	HostedDomain      string `json:"hd"`
+	Email             string          `json:"email"`
+	EmailVerified     json.RawMessage `json:"email_verified"`
+	Name              string          `json:"name"`
+	PreferredUsername string          `json:"preferred_username"`
+	Picture           string          `json:"picture"`
+	TenantID          string          `json:"tid"`
+	ObjectID          string          `json:"oid"`
+	HostedDomain      string          `json:"hd"`
+	AuthorizedParty   string          `json:"azp"`
 }
 
 func New(ctx context.Context, cfg Config) (*Client, error) {
@@ -105,14 +108,15 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*C
 		return nil, fmt.Errorf("parse id token claims: %w", err)
 	}
 
-	email := strings.ToLower(strings.TrimSpace(claims.Email))
-	if email == "" {
-		return nil, fmt.Errorf("email claim is required")
+	if (len(idToken.Audience) > 1 && claims.AuthorizedParty != c.oauth2.ClientID) || (claims.AuthorizedParty != "" && claims.AuthorizedParty != c.oauth2.ClientID) {
+		return nil, fmt.Errorf("invalid authorized party")
 	}
-	if !claims.EmailVerified {
-		return nil, ErrEmailUnverified
+	verified, err := parseEmailVerified(claims.EmailVerified)
+	if err != nil {
+		return nil, err
 	}
 
+	email := strings.ToLower(strings.TrimSpace(claims.Email))
 	name := strings.TrimSpace(claims.Name)
 	if name == "" {
 		name = strings.TrimSpace(claims.PreferredUsername)
@@ -120,15 +124,25 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*C
 	if name == "" {
 		name = email
 	}
+	if name == "" {
+		name = "SSO user"
+	}
+	return &Claims{ProviderID: "default", Issuer: idToken.Issuer, Subject: idToken.Subject, Email: email, EmailVerified: verified, Name: name, PreferredUsername: claims.PreferredUsername, Picture: sanitizePictureURL(claims.Picture), TenantID: claims.TenantID, ObjectID: claims.ObjectID, HostedDomain: claims.HostedDomain}, nil
 
-	return &Claims{
-		Issuer:             idToken.Issuer,
-		Subject:            idToken.Subject,
-		EmailAuthoritative: googleEmailAuthority(idToken.Issuer, email, claims.HostedDomain),
-		Email:              email,
-		Name:               name,
-		Picture:            sanitizePictureURL(claims.Picture),
-	}, nil
+}
+
+func parseEmailVerified(raw json.RawMessage) (*bool, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if string(raw) == "null" {
+		return nil, fmt.Errorf("invalid email_verified claim")
+	}
+	var value bool
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, fmt.Errorf("invalid email_verified claim")
+	}
+	return &value, nil
 }
 
 func sanitizePictureURL(raw string) string {

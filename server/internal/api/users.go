@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"strings"
 
 	"github.com/alvarorg14/openlicensd/server/internal/auth"
@@ -18,7 +19,7 @@ import (
 
 type userResponse struct {
 	ID           uuid.UUID `json:"id"`
-	Email        string    `json:"email"`
+	Email        *string   `json:"email"`
 	Name         string    `json:"name"`
 	Role         string    `json:"role"`
 	AuthProvider string    `json:"auth_provider"`
@@ -36,9 +37,9 @@ type createUserRequest struct {
 }
 
 type updateUserRequest struct {
-	Email string `json:"email"`
-	Name  string `json:"name"`
-	Role  string `json:"role"`
+	Email *string `json:"email"`
+	Name  string  `json:"name"`
+	Role  string  `json:"role"`
 }
 
 type setPasswordRequest struct {
@@ -52,7 +53,7 @@ type changePasswordRequest struct {
 
 type sessionMeResponse struct {
 	ID            uuid.UUID       `json:"id"`
-	Email         string          `json:"email"`
+	Email         *string         `json:"email"`
 	Name          string          `json:"name"`
 	Role          store.Role      `json:"role"`
 	AuthProvider  string          `json:"auth_provider"`
@@ -72,6 +73,12 @@ type apiTokenMeResponse struct {
 
 const minPasswordLength = 8
 
+func validAccountEmail(email string) bool {
+	email = strings.TrimSpace(email)
+	parsed, err := mail.ParseAddress(email)
+	return err == nil && parsed.Name == "" && parsed.Address == email
+}
+
 func validatePassword(password string) string {
 	if password == "" {
 		return "password is required"
@@ -82,10 +89,17 @@ func validatePassword(password string) string {
 	return ""
 }
 
+func nullableEmail(email string) *string {
+	if email == "" {
+		return nil
+	}
+	return &email
+}
+
 func userToResponse(u *store.User) userResponse {
 	resp := userResponse{
 		ID:           u.ID,
-		Email:        u.Email,
+		Email:        nullableEmail(u.Email),
 		Name:         u.Name,
 		Role:         string(u.Role),
 		AuthProvider: u.AuthProvider,
@@ -171,6 +185,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "email is required")
 		return
 	}
+	if !validAccountEmail(req.Email) {
+		writeError(w, http.StatusBadRequest, "valid email is required")
+		return
+	}
 	if strings.TrimSpace(req.Name) == "" {
 		writeError(w, http.StatusBadRequest, "name is required")
 		return
@@ -219,8 +237,12 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.Email) == "" {
-		writeError(w, http.StatusBadRequest, "email is required")
+	if req.Email == nil {
+		writeError(w, http.StatusBadRequest, "email must be provided")
+		return
+	}
+	if strings.TrimSpace(*req.Email) != "" && !validAccountEmail(*req.Email) {
+		writeError(w, http.StatusBadRequest, "invalid email")
 		return
 	}
 	if strings.TrimSpace(req.Name) == "" {
@@ -234,7 +256,18 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.store.UpdateUser(r.Context(), id, req.Email, strings.TrimSpace(req.Name), role)
+	if strings.TrimSpace(*req.Email) == "" {
+		existing, err := s.store.GetUserByID(r.Context(), id)
+		if err != nil {
+			writeInternalError(w, r, err, "failed to get user")
+			return
+		}
+		if existing != nil && existing.PasswordHash != nil {
+			writeError(w, http.StatusBadRequest, "email is required for password accounts")
+			return
+		}
+	}
+	user, err := s.store.UpdateUser(r.Context(), id, *req.Email, strings.TrimSpace(req.Name), role)
 	if err != nil {
 		if errors.Is(err, store.ErrLastAdmin) {
 			writeError(w, http.StatusBadRequest, "cannot demote the last admin")
@@ -270,6 +303,20 @@ func (s *Server) handleSetUserPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if msg := validatePassword(req.Password); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	existing, err := s.store.GetUserByID(r.Context(), id)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to get user")
+		return
+	}
+	if existing == nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if !validAccountEmail(existing.Email) {
+		writeError(w, http.StatusBadRequest, "set an account email before enabling a password")
 		return
 	}
 
@@ -407,7 +454,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, sessionMeResponse{
 		ID:            principal.UserID,
-		Email:         principal.Email,
+		Email:         nullableEmail(principal.Email),
 		Name:          principal.Name,
 		Role:          principal.Role,
 		AuthProvider:  principal.AuthProvider,

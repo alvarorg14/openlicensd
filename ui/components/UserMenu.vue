@@ -101,7 +101,7 @@ const menuItems = computed<DropdownMenuItem[][]>(() => {
     [{
       slot: 'account-header',
       label: user.value.name,
-      description: user.value.email,
+      description: user.value.email ?? undefined,
       avatar: {
         src: avatarSrc.value,
         text: initials.value

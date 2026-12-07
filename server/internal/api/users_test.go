@@ -480,3 +480,18 @@ func errorMessage(t *testing.T, rec *httptest.ResponseRecorder) string {
 	msg, _ := body["error"].(string)
 	return msg
 }
+
+func TestEmailLessUserRequiresEmailForPassword(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	user, err := env.Store.ProvisionOIDCUser(ctx, nil, "Email-less", store.RoleViewer, store.UserIdentity{Issuer: "https://issuer.example", Subject: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Store.DeleteUser(ctx, user.ID) //nolint:errcheck
+	cookies := login(t, env.Handler, env.Email, env.Password)
+	resp := doJSON(t, env.Handler, http.MethodPatch, "/api/v1/users/"+user.ID.String()+"/password", map[string]any{"password": "new-password"}, cookies)
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("password without email: %d %s", resp.Code, resp.Body.String())
+	}
+}

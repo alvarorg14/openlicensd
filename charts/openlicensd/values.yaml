@@ -216,6 +216,20 @@ config:
     enabled: false
     # -- One-time confirmed historical issuer for OIDC identity migration
     legacyIssuer: ""
+    # -- Provider adapter: generic, google, or entra
+    providerType: generic
+    # -- Identity validation policy
+    identityPolicy: verified_email
+    # -- Email authority (empty infers Google for the Google issuer)
+    emailAuthority: ""
+    # -- Tenant UUID for Entra
+    tenantId: ""
+    # -- Automatically provision users and optionally link authoritative emails
+    autoProvision: true
+    autoLinkByEmail: false
+    # -- Comma-separated stable administrator selectors
+    adminSubjects: ""
+    adminObjectIds: ""
     # -- OIDC issuer URL (maps to OPENLICENSD_OIDC_ISSUER_URL)
     issuerUrl: ""
     # -- OAuth client ID (maps to OPENLICENSD_OIDC_CLIENT_ID)

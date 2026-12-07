@@ -91,6 +91,27 @@ func (s *Store) CreateUserWithIdentity(ctx context.Context, email, name string, 
 	return u, nil
 }
 
+// ProvisionOIDCUser atomically creates an account and its observed identity.
+func (s *Store) ProvisionOIDCUser(ctx context.Context, accountEmail *string, name string, role Role, identity UserIdentity) (*User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO users (email,name,role,auth_provider) VALUES ($1,$2,$3,'oidc') RETURNING `+userColumns, accountEmail, name, role))
+	if err != nil {
+		return nil, mapInsertError(err)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id) VALUES ($1,'default',$2,$3,$4,$5,$6,$7,$8)`, u.ID, identity.Issuer, identity.Subject, identity.Email, identity.EmailVerified, identity.PreferredUsername, identity.TenantID, identity.ObjectID)
+	if err != nil {
+		return nil, mapInsertError(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
 // MigrateLegacyOIDC serializes and atomically completes the one-time snapshot backfill.
 func (s *Store) MigrateLegacyOIDC(ctx context.Context, issuer string) (int64, error) {
 	tx, err := s.pool.Begin(ctx)
@@ -153,4 +174,39 @@ func (s *Store) HasUsableLocalLogin(ctx context.Context) (bool, error) {
 	var exists bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE password_hash IS NOT NULL AND password_hash <> '' AND disabled_at IS NULL AND (locked_until IS NULL OR locked_until <= NOW()))`).Scan(&exists)
 	return exists, err
+}
+
+// LinkOIDCByEmail atomically links only an enabled local account with no external identities.
+func (s *Store) LinkOIDCByEmail(ctx context.Context, userID uuid.UUID, i UserIdentity) (*User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	u, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1 FOR UPDATE`, userID))
+	if err != nil {
+		return nil, err
+	}
+	if u.DisabledAt != nil || u.AuthProvider != AuthProviderLocal || u.PasswordHash == nil || i.Email == nil || !strings.EqualFold(u.Email, *i.Email) {
+		return nil, fmt.Errorf("account cannot be linked")
+	}
+	var exists bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE user_id=$1)`, userID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if exists {
+		return nil, fmt.Errorf("account cannot be linked")
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id) VALUES ($1,'default',$2,$3,$4,$5,$6,$7,$8)`, userID, i.Issuer, i.Subject, i.Email, i.EmailVerified, i.PreferredUsername, i.TenantID, i.ObjectID)
+	if err != nil {
+		return nil, mapInsertError(err)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO audit_events (action,resource_type,resource_id,actor_user_id,actor_name,actor_role,auth_method,request_method,request_path,response_status) VALUES ('identity.link','user',$1,$1,$2,$3,'session','GET','/api/v1/auth/oidc/callback',302)`, u.ID, u.Name, u.Role)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return u, nil
 }

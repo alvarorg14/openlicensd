@@ -189,7 +189,7 @@ paths:
     get:
       tags: [Auth]
       summary: OIDC callback
-      description: Handles the authorization code callback from the identity provider. Requires `email_verified=true` in the ID token before provisioning. Sets session cookies and redirects into the app.
+      description: Handles the authorization code callback from the identity provider. Requires `email_verified=true` under the default policy; tenant-specific Entra may omit it under the explicitly configured trusted-issuer policy. Sets session cookies and redirects into the app.
       operationId: oidcCallback
       responses:
         "302":
@@ -2275,7 +2275,7 @@ components:
           type: string
           format: uuid
         email:
-          type: string
+          type: ["string", "null"]
           format: email
         name:
           type: string
@@ -2344,7 +2344,7 @@ components:
           type: string
           format: uuid
         email:
-          type: string
+          type: ["string", "null"]
           format: email
         name:
           type: string
@@ -2568,7 +2568,7 @@ components:
       properties:
         email:
           type: string
-          format: email
+          description: A valid account email, or an empty string for a user without a password
         name:
           type: string
         role:

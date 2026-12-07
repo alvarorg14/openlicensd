@@ -752,3 +752,30 @@ func TestLoadInvalidDatabasePortEnv(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestEntraOIDCConfiguration(t *testing.T) {
+	tenant := "00000000-0000-4000-8000-000000000001"
+	cases := []struct {
+		name, provider, policy, authority, tenantID, issuer, role, objectIDs string
+		valid                                                                bool
+	}{
+		{"valid", "entra", "trusted_issuer", "none", tenant, "https://login.microsoftonline.com/" + tenant + "/v2.0", "viewer", "", true},
+		{"common", "entra", "trusted_issuer", "none", tenant, "https://login.microsoftonline.com/common/v2.0", "viewer", "", false},
+		{"admin default", "entra", "trusted_issuer", "none", tenant, "https://login.microsoftonline.com/" + tenant + "/v2.0", "admin", "", false},
+		{"generic trusted", "generic", "trusted_issuer", "none", "", "https://example.com", "viewer", "", false},
+		{"bad object id", "entra", "trusted_issuer", "none", tenant, "https://login.microsoftonline.com/" + tenant + "/v2.0", "viewer", "bad", false},
+		{"entra email trust", "entra", "trusted_issuer", "provider_verified", tenant, "https://login.microsoftonline.com/" + tenant + "/v2.0", "viewer", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setRequiredDatabaseEnv(t)
+			for k, v := range map[string]string{"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_PROVIDER_TYPE": tc.provider, "OPENLICENSD_OIDC_IDENTITY_POLICY": tc.policy, "OPENLICENSD_OIDC_EMAIL_AUTHORITY": tc.authority, "OPENLICENSD_OIDC_TENANT_ID": tc.tenantID, "OPENLICENSD_OIDC_ISSUER_URL": tc.issuer, "OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret", "OPENLICENSD_OIDC_REDIRECT_URL": "https://example.com/callback", "OPENLICENSD_OIDC_DEFAULT_ROLE": tc.role, "OPENLICENSD_OIDC_ADMIN_OBJECT_IDS": tc.objectIDs} {
+				t.Setenv(k, v)
+			}
+			_, err := config.Load()
+			if (err == nil) != tc.valid {
+				t.Fatalf("Load error = %v", err)
+			}
+		})
+	}
+}

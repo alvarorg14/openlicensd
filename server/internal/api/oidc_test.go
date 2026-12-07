@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,11 @@ type mockOIDCPending struct {
 	picture           string
 	emailVerified     *bool
 	omitEmailVerified bool
+	tenantID          string
+	objectID          string
+	omitEmail         bool
+	tokenOverrides    map[string]any
+	invalidSignature  bool
 }
 
 func newMockOIDCProvider(t *testing.T, clientID string) *mockOIDCProvider {
@@ -107,14 +113,14 @@ func newMockOIDCProvider(t *testing.T, clientID string) *mockOIDCProvider {
 		if sub == "" {
 			sub = "oidc-subject"
 		}
-		if email == "" {
+		if email == "" && !pending.omitEmail {
 			email = "oidc-user@example.com"
 		}
 		if name == "" {
 			name = "OIDC User"
 		}
 
-		idToken, err := m.signIDToken(sub, email, name, pending.picture, pending.nonce, pending.emailVerified, pending.omitEmailVerified)
+		idToken, err := m.signIDToken(sub, email, name, pending.picture, pending.nonce, pending.emailVerified, pending.omitEmailVerified, pending.tenantID, pending.objectID, pending.omitEmail, pending.tokenOverrides, pending.invalidSignature)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -143,7 +149,7 @@ func (m *mockOIDCProvider) setPending(code, nonce, sub, email, name, picture str
 	}
 }
 
-func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, emailVerified *bool, omitEmailVerified bool) (string, error) {
+func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, emailVerified *bool, omitEmailVerified bool, tenantID, objectID string, omitEmail bool, overrides map[string]any, invalidSignature bool) (string, error) {
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.RS256, Key: m.key},
 		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", m.kid),
@@ -163,6 +169,15 @@ func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, 
 		"iat":   now.Unix(),
 		"exp":   now.Add(time.Hour).Unix(),
 	}
+	if tenantID != "" {
+		claims["tid"] = tenantID
+	}
+	if objectID != "" {
+		claims["oid"] = objectID
+	}
+	if omitEmail {
+		delete(claims, "email")
+	}
 	if !omitEmailVerified {
 		verified := true
 		if emailVerified != nil {
@@ -174,7 +189,19 @@ func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, 
 		claims["picture"] = picture
 	}
 
-	return josejwt.Signed(signer).Claims(claims).Serialize()
+	for k, v := range overrides {
+		claims[k] = v
+	}
+	token, err := josejwt.Signed(signer).Claims(claims).Serialize()
+	if err != nil {
+		return "", err
+	}
+	if invalidSignature {
+		parts := strings.Split(token, ".")
+		parts[2] = "AA"
+		token = strings.Join(parts, ".")
+	}
+	return token, nil
 }
 
 func setupOIDCTestEnv(t *testing.T, idp *mockOIDCProvider, redirectURL string) (http.Handler, *store.Store) {
@@ -189,14 +216,17 @@ func setupOIDCTestEnv(t *testing.T, idp *mockOIDCProvider, redirectURL string) (
 		CookieSecure:      false,
 		LocalLoginEnabled: true,
 		OIDC: config.OIDCConfig{
-			Enabled:      true,
-			IssuerURL:    idp.issuer,
-			ClientID:     idp.clientID,
-			ClientSecret: "client-secret",
-			RedirectURL:  redirectURL,
-			Scopes:       []string{"openid", "profile", "email"},
-			DefaultRole:  "viewer",
-			ProviderName: "Test SSO",
+			Enabled:        true,
+			AutoProvision:  true,
+			IdentityPolicy: "verified_email",
+			EmailAuthority: "provider_verified",
+			IssuerURL:      idp.issuer,
+			ClientID:       idp.clientID,
+			ClientSecret:   "client-secret",
+			RedirectURL:    redirectURL,
+			Scopes:         []string{"openid", "profile", "email"},
+			DefaultRole:    "viewer",
+			ProviderName:   "Test SSO",
 		},
 	}
 
@@ -235,14 +265,17 @@ func TestLocalLoginDisabledReturnsForbidden(t *testing.T) {
 		CookieSecure:      false,
 		LocalLoginEnabled: false,
 		OIDC: config.OIDCConfig{
-			Enabled:      true,
-			IssuerURL:    idp.issuer,
-			ClientID:     idp.clientID,
-			ClientSecret: "client-secret",
-			RedirectURL:  redirectURL,
-			Scopes:       []string{"openid", "profile", "email"},
-			DefaultRole:  "viewer",
-			ProviderName: "Test SSO",
+			Enabled:        true,
+			AutoProvision:  true,
+			IdentityPolicy: "verified_email",
+			EmailAuthority: "provider_verified",
+			IssuerURL:      idp.issuer,
+			ClientID:       idp.clientID,
+			ClientSecret:   "client-secret",
+			RedirectURL:    redirectURL,
+			Scopes:         []string{"openid", "profile", "email"},
+			DefaultRole:    "viewer",
+			ProviderName:   "Test SSO",
 		},
 	}
 
@@ -551,9 +584,13 @@ func TestOIDCExchangeRejectsMissingEmailVerified(t *testing.T) {
 		omitEmailVerified: true,
 	}
 
-	_, err = client.Exchange(ctx, "test-code", "test-verifier", "test-nonce")
+	claims, err := client.Exchange(ctx, "test-code", "test-verifier", "test-nonce")
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	err = (appoidc.Policy{Issuer: idp.issuer, IdentityPolicy: "verified_email"}).Validate(claims)
 	if err == nil {
-		t.Fatal("expected exchange to fail for missing email_verified")
+		t.Fatal("expected policy to fail for missing email_verified")
 	}
 	if !errors.Is(err, appoidc.ErrEmailUnverified) {
 		t.Fatalf("err=%v want ErrEmailUnverified", err)
@@ -584,9 +621,13 @@ func TestOIDCExchangeRejectsFalseEmailVerified(t *testing.T) {
 		emailVerified: &falseVerified,
 	}
 
-	_, err = client.Exchange(ctx, "test-code", "test-verifier", "test-nonce")
+	claims, err := client.Exchange(ctx, "test-code", "test-verifier", "test-nonce")
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	err = (appoidc.Policy{Issuer: idp.issuer, IdentityPolicy: "verified_email"}).Validate(claims)
 	if err == nil {
-		t.Fatal("expected exchange to fail for email_verified=false")
+		t.Fatal("expected policy to fail for email_verified=false")
 	}
 	if !errors.Is(err, appoidc.ErrEmailUnverified) {
 		t.Fatalf("err=%v want ErrEmailUnverified", err)
@@ -643,15 +684,18 @@ func TestOIDCCallbackRejectsUnverifiedAdminEmail(t *testing.T) {
 		CookieSecure:      false,
 		LocalLoginEnabled: true,
 		OIDC: config.OIDCConfig{
-			Enabled:      true,
-			IssuerURL:    idp.issuer,
-			ClientID:     idp.clientID,
-			ClientSecret: "client-secret",
-			RedirectURL:  redirectURL,
-			Scopes:       []string{"openid", "profile", "email"},
-			DefaultRole:  "viewer",
-			ProviderName: "Test SSO",
-			AdminEmails:  []string{adminEmail},
+			Enabled:        true,
+			AutoProvision:  true,
+			IdentityPolicy: "verified_email",
+			EmailAuthority: "provider_verified",
+			IssuerURL:      idp.issuer,
+			ClientID:       idp.clientID,
+			ClientSecret:   "client-secret",
+			RedirectURL:    redirectURL,
+			Scopes:         []string{"openid", "profile", "email"},
+			DefaultRole:    "viewer",
+			ProviderName:   "Test SSO",
+			AdminEmails:    []string{adminEmail},
 		},
 	}
 
@@ -736,5 +780,80 @@ func TestOIDCCallbackRejectsEmailCollision(t *testing.T) {
 	}
 	if findCookie(callbackRec.Result().Cookies(), auth.SessionCookieName) != nil {
 		t.Fatal("unexpected session")
+	}
+}
+
+func TestEntraCallbackWithoutEmailOrVerification(t *testing.T) {
+	ctx := context.Background()
+	idp := newMockOIDCProvider(t, "entra-client")
+	tenant := uuid.NewString()
+	object := uuid.NewString()
+	subject := uuid.NewString()
+	cfg := &config.Config{DatabaseURL: config.TestDatabaseURL(t), SessionTTLHours: 24, LocalLoginEnabled: true, OIDC: config.OIDCConfig{Enabled: true, IssuerURL: idp.issuer, ClientID: idp.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/api/v1/auth/oidc/callback", Scopes: []string{"openid", "profile", "email"}, DefaultRole: "viewer", ProviderType: "entra", TenantID: tenant, IdentityPolicy: "trusted_issuer", EmailAuthority: "none", AutoProvision: true, AdminObjectIDs: []string{object}}}
+	st, err := store.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := api.New(ctx, cfg, st, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := srv.Router(nil)
+	state, nonce, _, cookies := startOIDCLogin(t, handler)
+	idp.pending["test-code"] = mockOIDCPending{nonce: nonce, sub: subject, name: "Entra user", tenantID: tenant, objectID: object, omitEmail: true, omitEmailVerified: true}
+	rec := completeOIDCCallback(t, handler, cookies, state)
+	if rec.Header().Get("Location") != "/licenses" {
+		t.Fatalf("callback failed: %s", rec.Header().Get("Location"))
+	}
+	identity, err := st.GetIdentityByIssuerAndSubject(ctx, idp.issuer, subject)
+	if err != nil || identity == nil {
+		t.Fatalf("identity=%+v err=%v", identity, err)
+	}
+	user, err := st.GetUserByID(ctx, identity.UserID)
+	if err != nil || user == nil || user.Email != "" || user.Role != store.RoleAdmin {
+		t.Fatalf("user=%+v err=%v", user, err)
+	}
+	me := doJSON(t, handler, http.MethodGet, "/api/v1/auth/me", nil, rec.Result().Cookies())
+	if me.Code != http.StatusOK {
+		t.Fatalf("me=%d %s", me.Code, me.Body.String())
+	}
+	var body map[string]any
+	if err = json.Unmarshal(me.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["email"] != nil {
+		t.Fatalf("email=%v", body["email"])
+	}
+}
+
+func TestOIDCExchangeRejectsInvalidTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		overrides        map[string]any
+		invalidSignature bool
+		nonce            string
+	}{
+		{"issuer", map[string]any{"iss": "https://wrong.example"}, false, "nonce"},
+		{"audience", map[string]any{"aud": "other-client"}, false, "nonce"},
+		{"expired", map[string]any{"exp": time.Now().Add(-time.Hour).Unix()}, false, "nonce"},
+		{"nonce", nil, false, "other-nonce"},
+		{"signature", nil, true, "nonce"},
+		{"null verification", map[string]any{"email_verified": nil}, false, "nonce"},
+		{"malformed verification", map[string]any{"email_verified": "true"}, false, "nonce"},
+		{"invalid authorized party", map[string]any{"azp": "other-client"}, false, "nonce"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			idp := newMockOIDCProvider(t, "client")
+			client, err := appoidc.New(ctx, appoidc.Config{IssuerURL: idp.issuer, ClientID: idp.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/callback", Scopes: []string{"openid"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			idp.pending["test-code"] = mockOIDCPending{nonce: "nonce", tokenOverrides: tc.overrides, invalidSignature: tc.invalidSignature}
+			if _, err = client.Exchange(ctx, "test-code", "verifier", tc.nonce); err == nil {
+				t.Fatal("invalid token accepted")
+			}
+		})
 	}
 }

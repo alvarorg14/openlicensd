@@ -104,6 +104,14 @@ With the default `memory` backend, limits are per process — effective throughp
 |----------|---------|----------|-------------|
 | `OPENLICENSD_OIDC_ENABLED` | `false` | No | Enable OIDC SSO |
 | `OPENLICENSD_OIDC_LEGACY_ISSUER` | — | No | One-time confirmed historical issuer for identity migration |
+| `OPENLICENSD_OIDC_PROVIDER_TYPE` | `generic` | No | `generic`, `google`, or `entra` |
+| `OPENLICENSD_OIDC_IDENTITY_POLICY` | `verified_email` | No | `verified_email` or Entra-only `trusted_issuer` |
+| `OPENLICENSD_OIDC_EMAIL_AUTHORITY` | `none` | No | `none`, `google`, or `provider_verified`; Google issuer infers Google authority when unset |
+| `OPENLICENSD_OIDC_TENANT_ID` | — | Entra | Tenant UUID |
+| `OPENLICENSD_OIDC_AUTO_PROVISION` | `true` | No | Create users for new identities |
+| `OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL` | `false` | No | Link eligible local accounts using authoritative verified email |
+| `OPENLICENSD_OIDC_ADMIN_SUBJECTS` | — | No | Case-sensitive administrator subject selectors |
+| `OPENLICENSD_OIDC_ADMIN_OBJECT_IDS` | — | No | Entra administrator Object IDs |
 | `OPENLICENSD_OIDC_ISSUER_URL` | — | Yes when enabled | OIDC issuer URL |
 | `OPENLICENSD_OIDC_CLIENT_ID` | — | Yes when enabled | OAuth client ID |
 | `OPENLICENSD_OIDC_CLIENT_SECRET` | — | Yes when enabled | OAuth client secret |
@@ -111,7 +119,7 @@ With the default `memory` backend, limits are per process — effective throughp
 | `OPENLICENSD_OIDC_SCOPES` | `openid,profile,email` | No | Comma-separated scopes |
 | `OPENLICENSD_OIDC_DEFAULT_ROLE` | `viewer` | No | Role for newly provisioned SSO users |
 | `OPENLICENSD_OIDC_PROVIDER_NAME` | `SSO` | No | SSO button label on the login page |
-| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Google-authoritative emails that receive `admin` on first SSO login |
+| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Authoritative verified emails that receive `admin` on first SSO login |
 
 See [oidc-sso.md](oidc-sso.md) for provider setup walkthroughs and troubleshooting.
 
@@ -201,6 +209,14 @@ The defaults use a local PostgreSQL instance started by `make dev-db`.
 | `config.oidc.scopes` | `OPENLICENSD_OIDC_SCOPES` |
 | `config.oidc.defaultRole` | `OPENLICENSD_OIDC_DEFAULT_ROLE` |
 | `config.oidc.providerName` | `OPENLICENSD_OIDC_PROVIDER_NAME` |
+| `config.oidc.providerType` | `OPENLICENSD_OIDC_PROVIDER_TYPE` |
+| `config.oidc.identityPolicy` | `OPENLICENSD_OIDC_IDENTITY_POLICY` |
+| `config.oidc.emailAuthority` | `OPENLICENSD_OIDC_EMAIL_AUTHORITY` |
+| `config.oidc.tenantId` | `OPENLICENSD_OIDC_TENANT_ID` |
+| `config.oidc.autoProvision` | `OPENLICENSD_OIDC_AUTO_PROVISION` |
+| `config.oidc.autoLinkByEmail` | `OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL` |
+| `config.oidc.adminSubjects` | `OPENLICENSD_OIDC_ADMIN_SUBJECTS` |
+| `config.oidc.adminObjectIds` | `OPENLICENSD_OIDC_ADMIN_OBJECT_IDS` |
 | `config.oidc.legacyIssuer` | `OPENLICENSD_OIDC_LEGACY_ISSUER` |
 | `config.oidc.adminEmails` | `OPENLICENSD_OIDC_ADMIN_EMAILS` |
 | `config.harbor.enabled` | `OPENLICENSD_HARBOR_ENABLED` |
