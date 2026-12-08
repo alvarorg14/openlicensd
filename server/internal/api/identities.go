@@ -116,45 +116,46 @@ func (s *Server) handleStartIdentityLink(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"authorization_url": target})
 }
-func (s *Server) completeOIDCLinkCallback(w http.ResponseWriter, r *http.Request, p *oidcProvider, claims *appoidc.Claims, flow oidcFlowPayload) {
+func (s *Server) completeOIDCLinkCallback(w http.ResponseWriter, r *http.Request, p *oidcProvider, claims *appoidc.Claims, flow oidcFlowPayload) bool {
 	userID, err := uuid.Parse(flow.UserID)
 	if err != nil {
 		redirectOIDCFlowError(w, r, "link", "link_invalid")
-		return
+		return false
 	}
 	sessionID, err := uuid.Parse(flow.SessionID)
 	if err != nil {
 		redirectOIDCFlowError(w, r, "link", "link_invalid")
-		return
+		return false
 	}
 	recent, err := s.store.RecentSession(r.Context(), userID, sessionID)
 	if err != nil || !recent {
 		redirectOIDCFlowError(w, r, "link", "link_session_invalid")
-		return
+		return false
 	}
 	state, err := randomToken()
 	if err != nil {
 		writeInternalError(w, r, err, "failed to complete identity linking")
-		return
+		return false
 	}
 	key, err := randomToken()
 	if err != nil {
 		writeInternalError(w, r, err, "failed to complete identity linking")
-		return
+		return false
 	}
 	identity := &store.UserIdentity{ProviderID: p.config.ID, Issuer: claims.Issuer, Subject: claims.Subject, Email: optionalIdentityString(claims.Email), EmailVerified: claims.EmailVerified, PreferredUsername: optionalIdentityString(claims.PreferredUsername), TenantID: optionalIdentityString(claims.TenantID), ObjectID: optionalIdentityString(claims.ObjectID)}
 	payload, err := encryptOIDCFlow(key, state, oidcFlowPayload{Purpose: "link_confirm", UserID: flow.UserID, SessionID: flow.SessionID, Identity: identity})
 	if err != nil {
 		writeInternalError(w, r, err, "failed to complete identity linking")
-		return
+		return false
 	}
 	tx := store.OIDCTransaction{Purpose: "link_confirm", BindingHash: oidcStateHash(key), ProviderID: p.config.ID, Issuer: p.config.IssuerURL, ClientID: p.config.ClientID, RedirectURL: p.config.RedirectURL, Payload: payload, ExpiresAt: time.Now().Add(oidcFlowMaxAge)}
 	if err = s.store.CreateOIDCTransaction(r.Context(), oidcStateHash(state), tx); err != nil {
 		writeInternalError(w, r, err, "failed to complete identity linking")
-		return
+		return false
 	}
 	setIdentityLinkCookie(w, oidcLinkCookiePrefix+state, key, s.cfg.CookieSecure, int(oidcFlowMaxAge.Seconds()))
 	http.Redirect(w, r, "/account#oidc_link="+state+"&provider="+url.QueryEscape(p.config.ID), http.StatusFound)
+	return true
 }
 func setIdentityLinkCookie(w http.ResponseWriter, name, value string, secure bool, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/api/v1/auth/identities", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})

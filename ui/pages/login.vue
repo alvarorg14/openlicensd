@@ -159,7 +159,9 @@ onMounted(async () => {
   }
 
   if (route.query.error === 'sso_failed') {
-    error.value = 'Single sign-on failed. Please try again or use your email and password.'
+    error.value = discovered.local
+      ? 'Single sign-on failed. Please try again or use your email and password.'
+      : 'Single sign-on failed. Please try again.'
   }
 })
 

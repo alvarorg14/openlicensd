@@ -186,7 +186,7 @@ secret:
     oidcClientSecret: "<client-secret>"
 ```
 
-Entra email claims are observed metadata, not trusted account email or proof of ownership. A matching existing account blocks automatic provisioning until the conflict is resolved. An administrator may establish an account email before enabling a local password. Switching from Google does not remap its historical identities; explicit linking is a later phase. Real Entra login validation is required before release.
+Entra email claims are observed metadata, not trusted account email or proof of ownership. A matching existing account blocks automatic provisioning until the conflict is resolved. An administrator may establish an account email before enabling a local password. Switching from Google does not remap its historical identities; use [explicit linking](#managing-linked-identities) to add Entra to an existing account. Real Entra login validation is required before release.
 
 ### Keycloak
 
@@ -246,14 +246,14 @@ For `secret.mode: existing` or `externalSecrets`, ensure the Secret contains `OP
 |---------|--------------|-----|
 | Process exits at startup with `discover oidc provider` | Wrong or unreachable issuer URL | Fix `OPENLICENSD_OIDC_ISSUER_URL`; verify IdP discovery from the pod |
 | `redirect_uri_mismatch` from IdP | Redirect URI in IdP does not match config | Align IdP registration with `OPENLICENSD_OIDC_REDIRECT_URL` exactly |
-| Login page shows `Single sign-on failed` | Callback error (invalid state, token exchange, missing email) | Check server logs for `oidc callback failed` with a `reason` code; verify client secret, issuer URL, and that the IdP returns an `email` claim |
+| Login page shows `Single sign-on failed` | Callback error (invalid state, token exchange, or identity policy) | Check server logs for `oidc callback failed` with a `reason` code; verify the client secret, issuer URL, identity policy and any configured access policy |
 | SSO button missing | OIDC not enabled or `/auth/providers` unreachable | Set `OPENLICENSD_OIDC_ENABLED=true` and restart |
 | Session not set after SSO | `OPENLICENSD_COOKIE_SECURE=true` over plain HTTP | Use HTTPS in production, or set `OPENLICENSD_COOKIE_SECURE=false` for local HTTP only |
 | `invalid id token` / clock errors | Server clock skew | Sync NTP on the OpenLicensd host |
 | User created but wrong role | Default role or admin email list | Adjust `OPENLICENSD_OIDC_DEFAULT_ROLE` or `OPENLICENSD_OIDC_ADMIN_EMAILS`; change role in Users UI |
 | Locked out with SSO-only | No admin provisioned | Temporarily re-enable local login; admin email selectors require an authoritative verified email |
 
-Callback failures log `oidc callback failed` with a `reason` attribute (`provider_error`, `state_missing`, `state_mismatch`, `nonce_missing`, `verifier_missing`, `code_missing`, `exchange_failed`, `email_unverified`, `user_resolution_failed`, `session_creation_failed`). The underlying error is not logged for `exchange_failed`, `email_unverified`, `user_resolution_failed`, or `session_creation_failed` — only the reason code.
+Callback failures log `oidc callback failed` with a bounded `reason` attribute, including `state_missing`, `browser_binding_missing`, `browser_binding_invalid`, `transaction_invalid`, `callback_invalid`, `provider_error`, `code_missing`, `exchange_failed`, `email_unverified`, `identity_policy_failed`, `access_denied`, `user_resolution_failed`, `identity_missing`, and `session_creation_failed`. These messages do not log underlying token exchange errors or token claims.
 
 For a full symptom table and log message reference, see [troubleshooting.md](troubleshooting.md).
 
@@ -270,6 +270,16 @@ For a full symptom table and log message reference, see [troubleshooting.md](tro
 
 ## Upgrading existing OIDC identities
 
+Before enabling an additional provider, use this sequence:
+
+1. Back up PostgreSQL, record the old provider settings, and verify a local recovery administrator can sign in.
+2. Confirm the exact single historical issuer independently of the new configuration. Set `OPENLICENSD_OIDC_LEGACY_ISSUER` (or Helm `config.oidc.legacyIssuer`) if legacy OIDC users exist.
+3. Stop old replicas and deploy the upgraded version across all replicas. Do not mix authentication writes from old and new binaries.
+4. Check the startup migration log, then verify existing user IDs, roles, licenses, API tokens, sessions, and login. Repair missing subjects or identity ownership conflicts before enabling SSO.
+5. Remove the temporary issuer setting and restart to verify that the persisted completion marker is sufficient. Enable additional providers only after validation; link identities explicitly when users need both providers.
+
+An application image rollback is not universally safe. Before new-format identities or email-less users are created, assess the additive schema against the exact old version and test it on a restored copy; compatibility is not guaranteed. After multiple identities or email-less users exist, an old version can misinterpret or reject data. The supported recovery is to restore the pre-upgrade database backup with the old application and recorded settings, or use a separately tested compatibility migration. Restoring a backup loses changes made after it was taken.
+
 OIDC identities are stored separately from users and identified by the validated issuer and subject. Historical records did not record their issuer. Before upgrading, back up PostgreSQL and confirm that **all** historical OIDC identities came from one issuer. Stop old replicas and prevent mixed-version authentication writes during the upgrade. For a Google-only installation set `OPENLICENSD_OIDC_LEGACY_ISSUER=https://accounts.google.com`, or set Helm `config.oidc.legacyIssuer` to that value. Other single-issuer installations must specify their own exact historical issuer. Do not infer it from the current provider. Installations with multiple historical issuers require an administrator-assisted database migration before upgrading.
 
 The backfill runs transactionally once and logs `legacy oidc identity migration completed` with the issuer and count. Verify existing user IDs, roles and login, then remove the setting. If identities are pending without a historical issuer, or migration fails, OIDC is disabled and local login remains available. If local login is disabled, startup fails with recovery instructions. Configure a local recovery administrator before upgrading where possible. Missing subjects or ownership conflicts require administrator repair. Back up before repair; never reassign identities by email. The migration setting can be supplied even when OIDC is disabled.
@@ -277,6 +287,19 @@ The backfill runs transactionally once and logs `legacy oidc identity migration 
 Automatic email-based linking is disabled by default. When explicitly enabled it requires a verified, authoritative email and an enabled local account with no external identity. Entra cannot use email linking or email administrator selectors. Existing issuer-migrated users retain their roles. Rollback requires restoring a pre-upgrade backup or a separately validated compatibility migration; restoration can lose changes made since the backup.
 
 Migration `017_nullable_user_email.sql` allows OIDC-only accounts without an account email and requires an email for password-backed accounts. Back up PostgreSQL before upgrading; rolling back to a version that requires email needs a validated compatibility migration or database restore and may lose post-backup changes.
+
+## Provider compatibility and validation
+
+The automated suite uses synthetic claims and locally hosted mock OIDC endpoints with signed tokens. It does not use real identity-provider credentials.
+
+| Provider | Adapter and policy | Validation evidence |
+|----------|--------------------|---------------------|
+| Google | `google`, `verified_email` | Synthetic Google issuer/email-authority policy tests and local signed-token protocol tests; real hosted sign-in remains to be validated |
+| Microsoft Entra ID | `entra`, `trusted_issuer` | Synthetic tenant, Object ID, role, and email-less policy tests and local signed-token protocol tests; real hosted sign-in remains to be validated |
+| Generic OIDC | `generic`, `verified_email` | Local mock discovery, JWKS, signed-token, callback, and multi-provider integration tests |
+| Keycloak, Okta, Auth0, Authentik, other OIDC | `generic`, `verified_email` | No provider-specific validation has been performed |
+
+See the [authentication security review](oidc-security-review.md) for the automated coverage and remaining release checks.
 
 
 ## Multiple providers

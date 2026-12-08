@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
 	"github.com/alvarorg14/openlicensd/server/internal/store"
@@ -55,6 +56,38 @@ func TestLegacyOIDCMigration(t *testing.T) {
 	subject := "legacy-subject"
 	hash := "existing-hash"
 	user, err := st.CreateUser(ctx, "legacy@example.com", "Legacy", &hash, store.RoleOperator, store.AuthProviderOIDC, &subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSubject, disabledSubject := "legacy-admin", "legacy-disabled"
+	admin, err := st.CreateUser(ctx, "admin@example.com", "Admin", nil, store.RoleAdmin, store.AuthProviderOIDC, &adminSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := st.CreateUser(ctx, "disabled@example.com", "Disabled", nil, store.RoleViewer, store.AuthProviderOIDC, &disabledSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.SetUserDisabled(ctx, disabled.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(ctx, user.ID, "legacy-session", store.AuthProviderOIDC, nil, nil, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := st.CreateAPIToken(ctx, "legacy token", "legacy-token-hash", "prefix", store.RoleOperator, &user.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	product, err := st.CreateProduct(ctx, "Legacy product", "legacy-product", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := st.CreatePolicy(ctx, product.ID, "Legacy policy", nil, nil, store.ExpirationOnCreation, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	license, err := st.CreateLicense(ctx, "Legacy license", "legacy-key-hash", "prefix", product.ID, policy.ID, nil, nil, &user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +145,33 @@ func TestLegacyOIDCMigration(t *testing.T) {
 	saved, err := st.GetUserByID(ctx, user.ID)
 	if err != nil || saved.Role != user.Role || saved.PasswordHash == nil || *saved.PasswordHash != hash || saved.Email != user.Email {
 		t.Fatalf("user changed: %+v %v", saved, err)
+	}
+	for _, fixture := range []struct {
+		subject  string
+		id       uuid.UUID
+		role     store.Role
+		disabled bool
+	}{{adminSubject, admin.ID, store.RoleAdmin, false}, {disabledSubject, disabled.ID, store.RoleViewer, true}} {
+		migrated, err := st.GetIdentityByIssuerAndSubject(ctx, "https://issuer.example", fixture.subject)
+		if err != nil || migrated == nil || migrated.UserID != fixture.id {
+			t.Fatalf("identity %s: %+v %v", fixture.subject, migrated, err)
+		}
+		saved, err := st.GetUserByID(ctx, fixture.id)
+		if err != nil || saved == nil || saved.Role != fixture.role || (saved.DisabledAt != nil) != fixture.disabled {
+			t.Fatalf("user %s: %+v %v", fixture.subject, saved, err)
+		}
+	}
+	if got, err := st.GetSessionByTokenHash(ctx, "legacy-session"); err != nil || got == nil || got.ID != session.ID || got.UserID != user.ID || got.UserIdentityID != nil {
+		t.Fatalf("historical session changed: %+v %v", got, err)
+	}
+	if got, err := st.GetAPITokenByHash(ctx, "legacy-token-hash"); err != nil || got == nil || got.ID != token.ID {
+		t.Fatalf("API token changed: %+v %v", got, err)
+	}
+	if got, err := st.GetLicenseByID(ctx, license.ID); err != nil || got == nil || got.ID != license.ID || got.CreatedBy == nil || *got.CreatedBy != user.ID {
+		t.Fatalf("license changed: %+v %v", got, err)
+	}
+	if count, err := st.MigrateLegacyOIDC(ctx, ""); err != nil || count != 0 {
+		t.Fatalf("removing migration setting: %d %v", count, err)
 	}
 	if _, err = conn.Exec(ctx, `DELETE FROM `+pgx.Identifier{schema, "user_identities"}.Sanitize()+` WHERE id=$1`, identity.ID); err != nil {
 		t.Fatal(err)

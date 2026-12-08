@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/alvarorg14/openlicensd/server/internal/api"
@@ -16,17 +17,37 @@ import (
 	"github.com/alvarorg14/openlicensd/server/internal/store"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/oauth2"
 )
 
 func TestOIDCIdentityLinkingFlow(t *testing.T) {
-	ctx := context.Background()
-	first := newMockOIDCProvider(t, "first-client")
+	first := newMockOIDCProviderWithTLS(t, "first-client", true)
 	second := newMockOIDCProvider(t, "second-client")
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, first.server.Client())
 	tenant := uuid.NewString()
-	cfg := &config.Config{DatabaseURL: config.TestDatabaseURL(t), SessionTTLHours: 24, LocalLoginEnabled: true, OIDC: config.OIDCConfig{Enabled: true, Providers: []config.OIDCConfig{
+	databaseURL := config.TestDatabaseURL(t)
+	adminConn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminConn.Close(ctx) //nolint:errcheck
+	schema := "linkmigration_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err = adminConn.Exec(ctx, `CREATE SCHEMA `+pgx.Identifier{schema}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	defer adminConn.Exec(ctx, `DROP SCHEMA `+pgx.Identifier{schema}.Sanitize()+` CASCADE`) //nolint:errcheck
+	dbURL, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbQuery := dbURL.Query()
+	dbQuery.Set("search_path", schema)
+	dbURL.RawQuery = dbQuery.Encode()
+	cfg := &config.Config{DatabaseURL: dbURL.String(), SessionTTLHours: 24, LocalLoginEnabled: true, OIDC: config.OIDCConfig{Enabled: true, Providers: []config.OIDCConfig{
 		{ID: "first", Enabled: true, ProviderName: "First", ProviderType: "generic", IssuerURL: first.issuer, ClientID: first.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/api/v1/auth/oidc/first/callback", Scopes: []string{"openid", "email"}, IdentityPolicy: "verified_email", EmailAuthority: "provider_verified", DefaultRole: "viewer", AutoProvision: true},
 		{ID: "second", Enabled: true, ProviderName: "Second", ProviderType: "entra", TenantID: tenant, IssuerURL: second.issuer, ClientID: second.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/api/v1/auth/oidc/second/callback", Scopes: []string{"openid", "email"}, IdentityPolicy: "trusted_issuer", EmailAuthority: "none", DefaultRole: "viewer", AutoProvision: true, RoleMappingClaim: "roles", RoleMapping: map[string]string{"admin": "admin"}},
 	}}}
+	cfg.Metrics.Enabled = true
 	st, err := store.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -34,9 +55,23 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	defer st.Close()
 	subject := "existing-" + uuid.NewString()
 	email := "linked-" + uuid.NewString() + "@example.com"
-	user, err := st.CreateUserWithIdentity(ctx, email, "Existing", store.RoleOperator, first.issuer, subject)
+	user, err := st.CreateUser(ctx, email, "Existing", nil, store.RoleOperator, store.AuthProviderOIDC, &subject)
 	if err != nil {
 		t.Fatal(err)
+	}
+	migrationConn, err := pgx.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrationConn.Close(ctx) //nolint:errcheck
+	if _, err = migrationConn.Exec(ctx, `INSERT INTO legacy_oidc_identities_pending(user_id,subject) VALUES ($1,$2)`, user.ID, subject); err != nil {
+		t.Fatal(err)
+	}
+	if migrated, err := st.MigrateLegacyOIDC(ctx, first.issuer); err != nil || migrated != 1 {
+		t.Fatalf("legacy migration: %d %v", migrated, err)
+	}
+	if _, err = st.MigrateLegacyOIDC(ctx, ""); err != nil {
+		t.Fatalf("remove migration setting: %v", err)
 	}
 	srv, err := api.New(ctx, cfg, st, testLogger())
 	if err != nil {
@@ -48,7 +83,7 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	state, nonce, _ := oidcLoginParams(t, start)
 	first.setPending("test-code", nonce, subject, email, "Existing", "")
 	callback := func(path, state string, cookies []*http.Cookie) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, path+"?code=test-code&state="+url.QueryEscape(state), nil)
+		req := httptest.NewRequest(http.MethodGet, path+"?code=test-code&state="+url.QueryEscape(state), nil).WithContext(ctx)
 		for _, c := range cookies {
 			req.AddCookie(c)
 		}
@@ -119,6 +154,11 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	identity, err := st.GetIdentityByIssuerAndSubject(ctx, second.issuer, newSubject)
 	if err != nil || identity == nil || identity.UserID != user.ID {
 		t.Fatalf("identity=%+v err=%v", identity, err)
+	}
+	metricResponse := httptest.NewRecorder()
+	srv.MetricsHandler().ServeHTTP(metricResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(metricResponse.Body.String(), `openlicensd_oidc_callbacks_total{outcome="link",provider="second"} 1`) {
+		t.Fatal("missing link callback metric")
 	}
 	saved, err := st.GetUserByID(ctx, user.ID)
 	if err != nil || saved.Role != store.RoleOperator || saved.Email != email {
