@@ -229,6 +229,11 @@ config:
     # -- Automatically provision users and optionally link authoritative emails
     autoProvision: true
     autoLinkByEmail: false
+    # -- Roles are assigned only on account creation; configure a roles or groups claim and value-to-role map
+    roleSync: on_create
+    roleMapping: {}
+    # -- Optional roles or groups allowlist enforced on every OIDC login
+    accessPolicy: {}
     # -- Comma-separated stable administrator selectors
     adminSubjects: ""
     adminObjectIds: ""

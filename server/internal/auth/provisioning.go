@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
@@ -44,7 +45,7 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 				return nil, fmt.Errorf("automatic provisioning disabled")
 			}
 
-			role := store.Role(cfg.DefaultRole)
+			role := initialOIDCRole(cfg, claims)
 			for _, sub := range cfg.AdminSubjects {
 				if sub == claims.Subject {
 					role = store.RoleAdmin
@@ -103,6 +104,48 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 		return nil, err
 	}
 	return user, nil
+}
+
+func initialOIDCRole(cfg config.OIDCConfig, claims *oidc.Claims) store.Role {
+	role := store.Role(cfg.DefaultRole)
+	if cfg.RoleMappingClaim == "" {
+		return role
+	}
+	values, ok := claims.AuthorizationValues(cfg.RoleMappingClaim)
+	if !ok {
+		slog.Warn("OIDC role mapping claim missing or incomplete", "provider", cfg.ID, "claim", cfg.RoleMappingClaim)
+		return role
+	}
+	priority := map[store.Role]int{store.RoleViewer: 1, store.RoleOperator: 2, store.RoleAdmin: 3}
+	best := 0
+	for _, value := range values {
+		candidate := store.Role(cfg.RoleMapping[value])
+		if priority[candidate] > best {
+			best = priority[candidate]
+			role = candidate
+		}
+	}
+	return role
+}
+
+// OIDCAccessAllowed is evaluated on every login, independently of role assignment.
+func OIDCAccessAllowed(cfg config.OIDCConfig, claims *oidc.Claims) bool {
+	if cfg.AccessPolicyClaim == "" {
+		return true
+	}
+	values, ok := claims.AuthorizationValues(cfg.AccessPolicyClaim)
+	if !ok {
+		slog.Warn("OIDC access policy claim missing or incomplete", "provider", cfg.ID, "claim", cfg.AccessPolicyClaim)
+		return false
+	}
+	for _, value := range values {
+		for _, allowed := range cfg.AccessAllowedValues {
+			if value == allowed {
+				return true
+			}
+		}
+	}
+	return false
 }
 func nonempty(s string) *string {
 	if s == "" {

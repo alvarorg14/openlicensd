@@ -35,6 +35,7 @@ type Claims struct {
 	EmailVerified                    *bool
 	Name, PreferredUsername, Picture string
 	TenantID, ObjectID, HostedDomain string
+	AuthorizationClaims              map[string]json.RawMessage
 }
 
 type idTokenClaims struct {
@@ -107,6 +108,10 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*C
 	if err := idToken.Claims(&claims); err != nil {
 		return nil, fmt.Errorf("parse id token claims: %w", err)
 	}
+	var authorizationClaims map[string]json.RawMessage
+	if err := idToken.Claims(&authorizationClaims); err != nil {
+		return nil, fmt.Errorf("parse id token authorization claims: %w", err)
+	}
 
 	if (len(idToken.Audience) > 1 && claims.AuthorizedParty != c.oauth2.ClientID) || (claims.AuthorizedParty != "" && claims.AuthorizedParty != c.oauth2.ClientID) {
 		return nil, fmt.Errorf("invalid authorized party")
@@ -127,8 +132,51 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*C
 	if name == "" {
 		name = "SSO user"
 	}
-	return &Claims{ProviderID: "default", Issuer: idToken.Issuer, Subject: idToken.Subject, Email: email, EmailVerified: verified, Name: name, PreferredUsername: claims.PreferredUsername, Picture: sanitizePictureURL(claims.Picture), TenantID: claims.TenantID, ObjectID: claims.ObjectID, HostedDomain: claims.HostedDomain}, nil
+	return &Claims{ProviderID: "default", Issuer: idToken.Issuer, Subject: idToken.Subject, Email: email, EmailVerified: verified, Name: name, PreferredUsername: claims.PreferredUsername, Picture: sanitizePictureURL(claims.Picture), TenantID: claims.TenantID, ObjectID: claims.ObjectID, HostedDomain: claims.HostedDomain, AuthorizationClaims: authorizationClaims}, nil
 
+}
+
+// AuthorizationValues accepts only complete string or string-array claims.
+// Entra group-overage indicators always make groups incomplete, without fetching URLs.
+func (c *Claims) AuthorizationValues(name string) ([]string, bool) {
+	if name != "roles" && name != "groups" {
+		return nil, false
+	}
+	if name == "groups" {
+		if _, ok := c.AuthorizationClaims["hasgroups"]; ok {
+			return nil, false
+		}
+		if raw, ok := c.AuthorizationClaims["_claim_names"]; ok {
+			var names map[string]json.RawMessage
+			if json.Unmarshal(raw, &names) != nil || names == nil {
+				return nil, false
+			}
+			if _, ok := names["groups"]; ok {
+				return nil, false
+			}
+		}
+	}
+	raw, ok := c.AuthorizationClaims[name]
+	if !ok || string(raw) == "null" {
+		return nil, false
+	}
+	var single string
+	if json.Unmarshal(raw, &single) == nil {
+		return []string{single}, true
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil || items == nil {
+		return nil, false
+	}
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		var value string
+		if string(item) == "null" || json.Unmarshal(item, &value) != nil {
+			return nil, false
+		}
+		values = append(values, value)
+	}
+	return values, true
 }
 
 func parseEmailVerified(raw json.RawMessage) (*bool, error) {

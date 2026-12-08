@@ -28,6 +28,9 @@ type OIDCConfig struct {
 	Providers                                              []OIDCConfig
 	ProviderType, IdentityPolicy, EmailAuthority, TenantID string
 	AdminSubjects, AdminObjectIDs                          []string
+	RoleSync, RoleMappingClaim, AccessPolicyClaim          string
+	RoleMapping                                            map[string]string
+	AccessAllowedValues                                    []string
 	AutoProvision, AutoLinkByEmail                         bool
 	LegacyIssuer                                           string
 	Enabled                                                bool
@@ -158,25 +161,34 @@ func Load() (*Config, error) {
 			Debug:              env.boolEnv("OPENLICENSD_HARBOR_DEBUG", false),
 		},
 		OIDC: OIDCConfig{
-			Enabled:         env.boolEnv("OPENLICENSD_OIDC_ENABLED", false),
-			ProviderType:    getEnv("OPENLICENSD_OIDC_PROVIDER_TYPE", "generic"),
-			IdentityPolicy:  getEnv("OPENLICENSD_OIDC_IDENTITY_POLICY", "verified_email"),
-			EmailAuthority:  os.Getenv("OPENLICENSD_OIDC_EMAIL_AUTHORITY"),
-			TenantID:        os.Getenv("OPENLICENSD_OIDC_TENANT_ID"),
-			AdminSubjects:   parseCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_SUBJECTS")),
-			AdminObjectIDs:  parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_OBJECT_IDS")),
-			AutoProvision:   env.boolEnv("OPENLICENSD_OIDC_AUTO_PROVISION", true),
-			AutoLinkByEmail: env.boolEnv("OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL", false),
-			LegacyIssuer:    os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
-			IssuerURL:       os.Getenv("OPENLICENSD_OIDC_ISSUER_URL"),
-			ClientID:        os.Getenv("OPENLICENSD_OIDC_CLIENT_ID"),
-			ClientSecret:    os.Getenv("OPENLICENSD_OIDC_CLIENT_SECRET"),
-			RedirectURL:     os.Getenv("OPENLICENSD_OIDC_REDIRECT_URL"),
-			Scopes:          parseOIDCScopes(os.Getenv("OPENLICENSD_OIDC_SCOPES")),
-			DefaultRole:     getEnv("OPENLICENSD_OIDC_DEFAULT_ROLE", "viewer"),
-			ProviderName:    getEnv("OPENLICENSD_OIDC_PROVIDER_NAME", "SSO"),
-			AdminEmails:     parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS")),
+			Enabled:             env.boolEnv("OPENLICENSD_OIDC_ENABLED", false),
+			ProviderType:        getEnv("OPENLICENSD_OIDC_PROVIDER_TYPE", "generic"),
+			IdentityPolicy:      getEnv("OPENLICENSD_OIDC_IDENTITY_POLICY", "verified_email"),
+			EmailAuthority:      os.Getenv("OPENLICENSD_OIDC_EMAIL_AUTHORITY"),
+			TenantID:            os.Getenv("OPENLICENSD_OIDC_TENANT_ID"),
+			AdminSubjects:       parseCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_SUBJECTS")),
+			AdminObjectIDs:      parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_OBJECT_IDS")),
+			AutoProvision:       env.boolEnv("OPENLICENSD_OIDC_AUTO_PROVISION", true),
+			AutoLinkByEmail:     env.boolEnv("OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL", false),
+			LegacyIssuer:        os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
+			IssuerURL:           os.Getenv("OPENLICENSD_OIDC_ISSUER_URL"),
+			ClientID:            os.Getenv("OPENLICENSD_OIDC_CLIENT_ID"),
+			ClientSecret:        os.Getenv("OPENLICENSD_OIDC_CLIENT_SECRET"),
+			RedirectURL:         os.Getenv("OPENLICENSD_OIDC_REDIRECT_URL"),
+			Scopes:              parseOIDCScopes(os.Getenv("OPENLICENSD_OIDC_SCOPES")),
+			DefaultRole:         getEnv("OPENLICENSD_OIDC_DEFAULT_ROLE", "viewer"),
+			ProviderName:        getEnv("OPENLICENSD_OIDC_PROVIDER_NAME", "SSO"),
+			AdminEmails:         parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS")),
+			RoleSync:            getEnv("OPENLICENSD_OIDC_ROLE_SYNC", "on_create"),
+			RoleMappingClaim:    os.Getenv("OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM"),
+			AccessPolicyClaim:   os.Getenv("OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM"),
+			AccessAllowedValues: parseCSV(os.Getenv("OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES")),
 		},
+	}
+	var roleMappingErr error
+	cfg.OIDC.RoleMapping, roleMappingErr = parseRoleMapping(os.Getenv("OPENLICENSD_OIDC_ROLE_MAPPING"))
+	if roleMappingErr != nil {
+		return nil, fmt.Errorf("legacy OIDC role mapping: %w", roleMappingErr)
 	}
 
 	if err := cfg.OIDC.loadProviders(env); err != nil {
@@ -411,6 +423,9 @@ func (h HarborConfig) validate() error {
 func (o OIDCConfig) validate() error {
 	if !o.Enabled {
 		return nil
+	}
+	if err := o.validateAuthorization(); err != nil {
+		return err
 	}
 
 	if o.ProviderType != "generic" && o.ProviderType != "google" && o.ProviderType != "entra" {

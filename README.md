@@ -272,6 +272,8 @@ See [docs/harbor-registry-credentials.md](docs/harbor-registry-credentials.md) f
 
 Configure multiple simultaneous OIDC providers using `OPENLICENSD_OIDC_PROVIDERS`; see the [OIDC SSO guide](docs/oidc-sso.md#multiple-providers) for provider-specific settings and Helm examples.
 
+Optional provider-scoped role mappings assign a role from trusted `roles` or `groups` ID-token claims when an account is created. An optional claim allowlist can restrict each subsequent sign-in. See [role mapping and access policy](docs/oidc-sso.md#role-mapping-and-access-policy).
+
 Users can link and remove sign-in methods from **Account security** after signing in again. Administrators can inspect linked identities and manage them through the API. See [identity management](docs/oidc-sso.md#managing-linked-identities) for recovery and rollout considerations.
 
 When `OPENLICENSD_OIDC_ENABLED=true`, admins can sign in through any standards-compliant OIDC identity provider (Google, Keycloak, Okta, GitLab, and others). By default, users are provisioned on first login when the IdP issues `email_verified: true`; Microsoft Entra ID can use the explicit tenant-specific trusted-issuer policy described in the OIDC guide. Roles are managed locally in the admin UI.

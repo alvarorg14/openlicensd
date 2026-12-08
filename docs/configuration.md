@@ -110,6 +110,11 @@ With the default `memory` backend, limits are per process — effective throughp
 | `OPENLICENSD_OIDC_EMAIL_AUTHORITY` | `none` | No | `none`, `google`, or `provider_verified`; Google issuer infers Google authority when unset |
 | `OPENLICENSD_OIDC_TENANT_ID` | — | Entra | Tenant UUID |
 | `OPENLICENSD_OIDC_AUTO_PROVISION` | `true` | No | Create users for new identities |
+| `OPENLICENSD_OIDC_ROLE_SYNC` | `on_create` | No | Apply role mappings only when creating users |
+| `OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM` | — | No | `roles` or `groups` ID-token claim |
+| `OPENLICENSD_OIDC_ROLE_MAPPING` | — | No | JSON object mapping claim values to `admin`, `operator`, or `viewer` |
+| `OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM` | — | No | Optional `roles` or `groups` sign-in allowlist claim |
+| `OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES` | — | No | Comma-separated accepted values for that claim |
 | `OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL` | `false` | No | Link eligible local accounts using authoritative verified email |
 | `OPENLICENSD_OIDC_ADMIN_SUBJECTS` | — | No | Case-sensitive administrator subject selectors |
 | `OPENLICENSD_OIDC_ADMIN_OBJECT_IDS` | — | No | Entra administrator Object IDs |
@@ -209,6 +214,11 @@ The defaults use a local PostgreSQL instance started by `make dev-db`.
 | `config.oidc.redirectUrl` | `OPENLICENSD_OIDC_REDIRECT_URL` |
 | `config.oidc.scopes` | `OPENLICENSD_OIDC_SCOPES` |
 | `config.oidc.defaultRole` | `OPENLICENSD_OIDC_DEFAULT_ROLE` |
+| `config.oidc.roleSync` | `OPENLICENSD_OIDC_ROLE_SYNC` |
+| `config.oidc.roleMapping.claim` | `OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM` |
+| `config.oidc.roleMapping.mappings` | `OPENLICENSD_OIDC_ROLE_MAPPING` |
+| `config.oidc.accessPolicy.claim` | `OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM` |
+| `config.oidc.accessPolicy.allowedValues` | `OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES` |
 | `config.oidc.providerName` | `OPENLICENSD_OIDC_PROVIDER_NAME` |
 | `config.oidc.providerType` | `OPENLICENSD_OIDC_PROVIDER_TYPE` |
 | `config.oidc.identityPolicy` | `OPENLICENSD_OIDC_IDENTITY_POLICY` |

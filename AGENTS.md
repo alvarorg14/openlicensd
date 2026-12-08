@@ -116,6 +116,7 @@ Do not commit version bumps to `main` after each publish.
 13. UI sidebar (collapsible via `UDashboardSidebar`, state persisted in a cookie) shows deployed server version and OIDC profile photo from `GET /api/v1/auth/me` (`server_version`, `picture_url` fields)
 14. OIDC can use a legacy default provider or multiple named providers. Browser-bound encrypted login transactions are stored in PostgreSQL and consumed once; OIDC sessions record the provider alias and identity ID.
 15. Users manage external identities in Account security. Linking uses a recently authenticated session and a browser-bound OIDC flow followed by a same-origin confirmation; unlinking protects the last usable authentication method and revokes sessions made through that identity. Administrators can inspect and manage identities.
+16. Provider-scoped OIDC role mappings consume validated `roles` or `groups` ID-token claims only when an account is created. Optional access policies are checked on each sign-in; missing, malformed, or overage claims cannot satisfy them.
 15. Health probes: `GET /healthz` is liveness (no dependency checks); `GET /readyz` is readiness (PostgreSQL ping, 2s timeout). Kubernetes and the Helm chart map liveness/readiness/startup to these paths.
 ```
 
@@ -172,6 +173,11 @@ Do not commit version bumps to `main` after each publish.
 | `OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL` | `false` | Link eligible local accounts using authoritative email |
 | `OPENLICENSD_OIDC_ADMIN_SUBJECTS` | — | Administrator subject selectors |
 | `OPENLICENSD_OIDC_ADMIN_OBJECT_IDS` | — | Entra administrator Object IDs |
+| `OPENLICENSD_OIDC_ROLE_SYNC` | `on_create` | Assign mapped roles only on account creation |
+| `OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM` | — | Trusted `roles` or `groups` claim for role mapping |
+| `OPENLICENSD_OIDC_ROLE_MAPPING` | — | JSON object mapping claim values to application roles |
+| `OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM` | — | Optional `roles` or `groups` sign-in allowlist claim |
+| `OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES` | — | Comma-separated accepted values for that claim |
 | `OPENLICENSD_OIDC_ISSUER_URL` | — | OIDC issuer URL (required when enabled) |
 | `OPENLICENSD_OIDC_CLIENT_ID` | — | OAuth client ID (required when enabled) |
 | `OPENLICENSD_OIDC_CLIENT_SECRET` | — | OAuth client secret (required when enabled) |
