@@ -792,6 +792,10 @@ func TestNamedOIDCProviders(t *testing.T) {
 		t.Setenv("OPENLICENSD_OIDC_"+id+"_REDIRECT_URL", "https://app.example/api/v1/auth/oidc/"+strings.ToLower(id)+"/callback")
 	}
 	t.Setenv("OPENLICENSD_OIDC_DISABLED_ENABLED", "false")
+	t.Setenv("OPENLICENSD_OIDC_FIRST_ROLE_MAPPING_CLAIM", "roles")
+	t.Setenv("OPENLICENSD_OIDC_FIRST_ROLE_MAPPING", `{"privileged":"admin"}`)
+	t.Setenv("OPENLICENSD_OIDC_SECOND_ROLE_MAPPING_CLAIM", "groups")
+	t.Setenv("OPENLICENSD_OIDC_SECOND_ROLE_MAPPING", `{"privileged":"viewer"}`)
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -802,6 +806,9 @@ func TestNamedOIDCProviders(t *testing.T) {
 	providers := cfg.OIDC.EffectiveProviders()
 	if len(providers) != 2 || providers[0].ID != "first" || providers[1].ID != "second" || providers[0].ClientSecret == providers[1].ClientSecret {
 		t.Fatalf("providers: %+v", providers)
+	}
+	if providers[0].RoleMappingClaim != "roles" || providers[0].RoleMapping["privileged"] != "admin" || providers[1].RoleMappingClaim != "groups" || providers[1].RoleMapping["privileged"] != "viewer" {
+		t.Fatalf("provider authorization policies crossed: %+v", providers)
 	}
 	t.Setenv("OPENLICENSD_OIDC_ISSUER_URL", "https://legacy.example")
 	if _, err = config.Load(); err == nil {
@@ -825,5 +832,37 @@ func TestNamedOIDCProviders(t *testing.T) {
 	t.Setenv("OPENLICENSD_OIDC_SECOND_REDIRECT_URL", "https://app.example/api/v1/auth/oidc/first/callback")
 	if _, err = config.Load(); err == nil {
 		t.Fatal("wrong callback path accepted")
+	}
+}
+
+func TestOIDCAuthorizationConfig(t *testing.T) {
+	setRequiredDatabaseEnv(t)
+	for k, v := range map[string]string{
+		"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_ISSUER_URL": "https://idp.example",
+		"OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret",
+		"OPENLICENSD_OIDC_REDIRECT_URL":       "https://app.example/callback",
+		"OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM": "roles", "OPENLICENSD_OIDC_ROLE_MAPPING": `{"admin-role":"admin"}`,
+		"OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM": "groups", "OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES": "one,two",
+	} {
+		t.Setenv(k, v)
+	}
+	cfg, err := config.Load()
+	if err != nil || cfg.OIDC.RoleMapping["admin-role"] != "admin" || len(cfg.OIDC.AccessAllowedValues) != 2 {
+		t.Fatalf("valid config rejected: %+v %v", cfg, err)
+	}
+	for _, tc := range []struct{ key, value string }{
+		{"OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM", "email"},
+		{"OPENLICENSD_OIDC_ROLE_MAPPING", `{"x":"superuser"}`},
+		{"OPENLICENSD_OIDC_ROLE_MAPPING", `not-json`},
+		{"OPENLICENSD_OIDC_ROLE_MAPPING", `{}`},
+		{"OPENLICENSD_OIDC_ROLE_SYNC", "always"},
+		{"OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM", "preferred_username"},
+	} {
+		t.Run(tc.key+tc.value, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			if _, err := config.Load(); err == nil {
+				t.Fatal("invalid authorization config accepted")
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -35,7 +36,7 @@ func (o *OIDCConfig) loadProviders(env *envReader) error {
 	if raw == "" {
 		return nil
 	}
-	for _, suffix := range []string{"ISSUER_URL", "CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URL", "SCOPES", "DEFAULT_ROLE", "PROVIDER_NAME", "PROVIDER_TYPE", "IDENTITY_POLICY", "EMAIL_AUTHORITY", "TENANT_ID", "ADMIN_EMAILS", "ADMIN_SUBJECTS", "ADMIN_OBJECT_IDS", "AUTO_PROVISION", "AUTO_LINK_BY_EMAIL"} {
+	for _, suffix := range []string{"ISSUER_URL", "CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URL", "SCOPES", "DEFAULT_ROLE", "PROVIDER_NAME", "PROVIDER_TYPE", "IDENTITY_POLICY", "EMAIL_AUTHORITY", "TENANT_ID", "ADMIN_EMAILS", "ADMIN_SUBJECTS", "ADMIN_OBJECT_IDS", "AUTO_PROVISION", "AUTO_LINK_BY_EMAIL", "ROLE_SYNC", "ROLE_MAPPING_CLAIM", "ROLE_MAPPING", "ACCESS_POLICY_CLAIM", "ACCESS_ALLOWED_VALUES"} {
 		if os.Getenv("OPENLICENSD_OIDC_"+suffix) != "" {
 			return fmt.Errorf("OPENLICENSD_OIDC_PROVIDERS cannot be combined with legacy OIDC setting %s", suffix)
 		}
@@ -52,6 +53,15 @@ func (o *OIDCConfig) loadProviders(env *envReader) error {
 		seen[id] = true
 		prefix := "OPENLICENSD_OIDC_" + strings.ToUpper(id) + "_"
 		p := OIDCConfig{ID: id, Enabled: env.boolEnv(prefix+"ENABLED", true), ProviderName: getEnv(prefix+"NAME", id), ProviderType: getEnv(prefix+"TYPE", "generic"), IssuerURL: os.Getenv(prefix + "ISSUER_URL"), ClientID: os.Getenv(prefix + "CLIENT_ID"), ClientSecret: os.Getenv(prefix + "CLIENT_SECRET"), RedirectURL: os.Getenv(prefix + "REDIRECT_URL"), Scopes: parseOIDCScopes(os.Getenv(prefix + "SCOPES")), IdentityPolicy: getEnv(prefix+"IDENTITY_POLICY", "verified_email"), EmailAuthority: os.Getenv(prefix + "EMAIL_AUTHORITY"), TenantID: os.Getenv(prefix + "TENANT_ID"), AutoProvision: env.boolEnv(prefix+"AUTO_PROVISION", true), AutoLinkByEmail: env.boolEnv(prefix+"AUTO_LINK_BY_EMAIL", false), DefaultRole: getEnv(prefix+"DEFAULT_ROLE", "viewer"), AdminEmails: parseLowerCSV(os.Getenv(prefix + "ADMIN_EMAILS")), AdminSubjects: parseCSV(os.Getenv(prefix + "ADMIN_SUBJECTS")), AdminObjectIDs: parseLowerCSV(os.Getenv(prefix + "ADMIN_OBJECT_IDS"))}
+		p.RoleSync = getEnv(prefix+"ROLE_SYNC", "on_create")
+		p.RoleMappingClaim = os.Getenv(prefix + "ROLE_MAPPING_CLAIM")
+		p.AccessPolicyClaim = os.Getenv(prefix + "ACCESS_POLICY_CLAIM")
+		p.AccessAllowedValues = parseCSV(os.Getenv(prefix + "ACCESS_ALLOWED_VALUES"))
+		var err error
+		p.RoleMapping, err = parseRoleMapping(os.Getenv(prefix + "ROLE_MAPPING"))
+		if err != nil {
+			return fmt.Errorf("OIDC provider %q role mapping: %w", id, err)
+		}
 		if p.EmailAuthority == "" {
 			p.EmailAuthority = "none"
 			if p.IssuerURL == "https://accounts.google.com" {
@@ -59,6 +69,36 @@ func (o *OIDCConfig) loadProviders(env *envReader) error {
 			}
 		}
 		o.Providers = append(o.Providers, p)
+	}
+	return nil
+}
+
+func parseRoleMapping(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var mapping map[string]string
+	if err := json.Unmarshal([]byte(raw), &mapping); err != nil || len(mapping) == 0 {
+		return nil, fmt.Errorf("must be a non-empty JSON object mapping strings to roles")
+	}
+	return mapping, nil
+}
+
+func (o OIDCConfig) validateAuthorization() error {
+	if o.RoleSync != "" && o.RoleSync != "on_create" {
+		return fmt.Errorf("OIDC role sync must be on_create")
+	}
+	validClaim := func(s string) bool { return s == "roles" || s == "groups" }
+	if (o.RoleMappingClaim != "" || len(o.RoleMapping) != 0) && (!validClaim(o.RoleMappingClaim) || len(o.RoleMapping) == 0) {
+		return fmt.Errorf("OIDC role mapping requires roles or groups claim and a non-empty mapping")
+	}
+	for value, role := range o.RoleMapping {
+		if strings.TrimSpace(value) != value || value == "" || !isValidRole(role) {
+			return fmt.Errorf("invalid OIDC role mapping")
+		}
+	}
+	if (o.AccessPolicyClaim != "" || len(o.AccessAllowedValues) != 0) && (!validClaim(o.AccessPolicyClaim) || len(o.AccessAllowedValues) == 0) {
+		return fmt.Errorf("OIDC access policy requires roles or groups claim and allowed values")
 	}
 	return nil
 }

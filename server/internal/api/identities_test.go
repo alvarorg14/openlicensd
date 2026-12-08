@@ -25,7 +25,7 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	tenant := uuid.NewString()
 	cfg := &config.Config{DatabaseURL: config.TestDatabaseURL(t), SessionTTLHours: 24, LocalLoginEnabled: true, OIDC: config.OIDCConfig{Enabled: true, Providers: []config.OIDCConfig{
 		{ID: "first", Enabled: true, ProviderName: "First", ProviderType: "generic", IssuerURL: first.issuer, ClientID: first.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/api/v1/auth/oidc/first/callback", Scopes: []string{"openid", "email"}, IdentityPolicy: "verified_email", EmailAuthority: "provider_verified", DefaultRole: "viewer", AutoProvision: true},
-		{ID: "second", Enabled: true, ProviderName: "Second", ProviderType: "entra", TenantID: tenant, IssuerURL: second.issuer, ClientID: second.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/api/v1/auth/oidc/second/callback", Scopes: []string{"openid", "email"}, IdentityPolicy: "trusted_issuer", EmailAuthority: "none", DefaultRole: "viewer", AutoProvision: true},
+		{ID: "second", Enabled: true, ProviderName: "Second", ProviderType: "entra", TenantID: tenant, IssuerURL: second.issuer, ClientID: second.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/api/v1/auth/oidc/second/callback", Scopes: []string{"openid", "email"}, IdentityPolicy: "trusted_issuer", EmailAuthority: "none", DefaultRole: "viewer", AutoProvision: true, RoleMappingClaim: "roles", RoleMapping: map[string]string{"admin": "admin"}},
 	}}}
 	st, err := store.New(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -90,7 +90,7 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	linkState := authURL.Query().Get("state")
 	linkNonce := authURL.Query().Get("nonce")
 	newSubject := "entra-" + uuid.NewString()
-	second.pending["test-code"] = mockOIDCPending{nonce: linkNonce, sub: newSubject, name: "New identity", tenantID: tenant, objectID: uuid.NewString(), omitEmail: true, omitEmailVerified: true}
+	second.pending["test-code"] = mockOIDCPending{nonce: linkNonce, sub: newSubject, name: "New identity", tenantID: tenant, objectID: uuid.NewString(), omitEmail: true, omitEmailVerified: true, tokenOverrides: map[string]any{"roles": []string{"admin"}}}
 	wrong := callback("/api/v1/auth/oidc/first/callback", linkState, begin.Result().Cookies())
 	if wrong.Header().Get("Location") == "/licenses" {
 		t.Fatal("wrong provider accepted")
@@ -127,13 +127,14 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	secondStart := httptest.NewRecorder()
 	handler.ServeHTTP(secondStart, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/second/login", nil))
 	secondState, secondNonce, _ := oidcLoginParams(t, secondStart)
-	second.pending["test-code"] = mockOIDCPending{nonce: secondNonce, sub: newSubject, name: "New identity", tenantID: tenant, objectID: uuid.NewString(), omitEmail: true, omitEmailVerified: true}
+	second.pending["test-code"] = mockOIDCPending{nonce: secondNonce, sub: newSubject, name: "New identity", tenantID: tenant, objectID: uuid.NewString(), omitEmail: true, omitEmailVerified: true, tokenOverrides: map[string]any{"roles": []string{"admin"}}}
 	secondSession := callback("/api/v1/auth/oidc/second/callback", secondState, secondStart.Result().Cookies())
 	me := doJSON(t, handler, http.MethodGet, "/api/v1/auth/me", nil, secondSession.Result().Cookies())
 	var current struct {
-		ID uuid.UUID `json:"id"`
+		ID   uuid.UUID  `json:"id"`
+		Role store.Role `json:"role"`
 	}
-	if err = json.Unmarshal(me.Body.Bytes(), &current); err != nil || current.ID != user.ID {
+	if err = json.Unmarshal(me.Body.Bytes(), &current); err != nil || current.ID != user.ID || current.Role != store.RoleOperator {
 		t.Fatalf("linked login: %s %v", me.Body.String(), err)
 	}
 	removed := doJSON(t, handler, http.MethodDelete, "/api/v1/auth/identities/"+identity.ID.String(), nil, sessionCookies)

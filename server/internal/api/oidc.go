@@ -162,6 +162,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims.ProviderID = p.config.ID
+	if !auth.OIDCAccessAllowed(p.config, claims) {
+		redirectOIDCFlowError(w, r, payload.Purpose, "access_denied")
+		return
+	}
 	if payload.Purpose == "link" {
 		s.completeOIDCLinkCallback(w, r, p, claims, payload)
 		return

@@ -88,6 +88,26 @@ For recovery, retain a local administrator. SSO-only setups must ensure an admin
 
 **Disabling users:** a disabled user cannot sign in via SSO or local login. All their sessions are revoked when disabled.
 
+## Role mapping and access policy
+
+Each provider can optionally map values from its validated ID token's `roles` or `groups` claim to `admin`, `operator`, or `viewer`. Configure only claims your provider controls and issues to this application. For example, with a named provider `entra`:
+
+```bash
+OPENLICENSD_OIDC_ENTRA_ROLE_SYNC=on_create
+OPENLICENSD_OIDC_ENTRA_ROLE_MAPPING_CLAIM=roles
+OPENLICENSD_OIDC_ENTRA_ROLE_MAPPING='{"OpenLicensd.Admin":"admin","OpenLicensd.Operator":"operator","OpenLicensd.Viewer":"viewer"}'
+OPENLICENSD_OIDC_ENTRA_ACCESS_POLICY_CLAIM=roles
+OPENLICENSD_OIDC_ENTRA_ACCESS_ALLOWED_VALUES=OpenLicensd.Admin,OpenLicensd.Operator,OpenLicensd.Viewer
+```
+
+For legacy single-provider configuration omit `ENTRA_` from each variable. The equivalent Helm provider values are `roleSync: on_create`, `roleMapping: {claim: roles, mappings: {OpenLicensd.Admin: admin}}`, and optionally `accessPolicy: {claim: roles, allowedValues: [OpenLicensd.Admin]}`. The same values are available under `config.oidc` for the legacy provider. Access allowed values are comma-separated in environment variables; values containing commas are not supported.
+
+An explicit subject or Entra Object ID administrator selector takes precedence, followed by an authoritative verified administrator email, claim mapping, and the default role. When multiple mapped values match, `admin` takes precedence over `operator`, then `viewer`. Mapping happens only when creating an internal user. Later sign-ins, links, provider changes and claim changes do not alter existing roles or revoke privileges; administrators can manage roles locally.
+
+The optional access allowlist is separate: it is enforced on every provider sign-in and denies missing, malformed or nonmatching claims, including for existing users. A denied future sign-in does not revoke existing sessions. Both features accept a string or an array containing only strings. Missing, malformed or Entra group-overage claims grant no mapped role and fall back to the configured default; access policies deny such claims. OpenLicensd logs a diagnostic without claim values and never follows overage URLs or calls Microsoft Graph. Independent administrator selectors can still grant admin when a mapping claim is absent. Avoid an elevated default role when incomplete claims must not confer privileges.
+
+In Microsoft Entra, define application roles such as `OpenLicensd.Admin`, `OpenLicensd.Operator`, and `OpenLicensd.Viewer` on the application registration, assign users or groups to those roles for the enterprise application, and configure the role mapping above. Confirm the application ID token contains the expected `roles` values. Group claims may be omitted on overage, so app roles avoid that dependency; access tokens and Microsoft Graph are not used for these decisions.
+
 ## Managing linked identities
 
 To add another provider to an existing account, sign out and sign in again, open **Account security**, and select **Link** beside the provider. Complete its sign-in in the same browser. OpenLicensd verifies the identity and completes the link with a same-origin confirmation using the original session; its Strict session cookie is not sent to the provider callback. The session must have been established within the preceding five minutes and remain valid throughout the operation. Linking preserves the account and its role. An identity already linked to another user cannot be linked again.

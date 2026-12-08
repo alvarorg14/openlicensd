@@ -55,7 +55,7 @@ data:
   OPENLICENSD_OIDC_ENABLED: {{ .Values.config.oidc.enabled | quote }}
   OPENLICENSD_OIDC_LEGACY_ISSUER: {{ .Values.config.oidc.legacyIssuer | quote }}
   {{- if and .Values.config.oidc.enabled .Values.config.oidc.providers }}
-  {{- if or .Values.config.oidc.issuerUrl .Values.config.oidc.clientId .Values.config.oidc.redirectUrl .Values.config.oidc.adminEmails .Values.config.oidc.adminSubjects .Values.config.oidc.adminObjectIds .Values.config.oidc.tenantId (ne .Values.config.oidc.providerType "generic") (ne .Values.config.oidc.identityPolicy "verified_email") .Values.config.oidc.emailAuthority (ne .Values.config.oidc.defaultRole "viewer") (ne .Values.config.oidc.providerName "SSO") (ne .Values.config.oidc.scopes "openid,profile,email") (not .Values.config.oidc.autoProvision) .Values.config.oidc.autoLinkByEmail .Values.secret.data.oidcClientSecret }}
+  {{- if or .Values.config.oidc.issuerUrl .Values.config.oidc.clientId .Values.config.oidc.redirectUrl .Values.config.oidc.adminEmails .Values.config.oidc.adminSubjects .Values.config.oidc.adminObjectIds .Values.config.oidc.tenantId (ne .Values.config.oidc.providerType "generic") (ne .Values.config.oidc.identityPolicy "verified_email") .Values.config.oidc.emailAuthority (ne .Values.config.oidc.defaultRole "viewer") (ne .Values.config.oidc.providerName "SSO") (ne .Values.config.oidc.scopes "openid,profile,email") (not .Values.config.oidc.autoProvision) .Values.config.oidc.autoLinkByEmail .Values.config.oidc.roleMapping .Values.config.oidc.accessPolicy .Values.secret.data.oidcClientSecret }}
   {{- fail "config.oidc.providers cannot be combined with legacy OIDC provider values" }}
   {{- end }}
   OPENLICENSD_OIDC_PROVIDERS: {{ keys .Values.config.oidc.providers | sortAlpha | join "," | quote }}
@@ -81,6 +81,15 @@ data:
   {{ $prefix }}ADMIN_EMAILS: {{ default list $p.adminEmails | join "," | quote }}
   {{ $prefix }}ADMIN_SUBJECTS: {{ default list $p.adminSubjects | join "," | quote }}
   {{ $prefix }}ADMIN_OBJECT_IDS: {{ default list $p.adminObjectIds | join "," | quote }}
+  {{ $prefix }}ROLE_SYNC: {{ default "on_create" $p.roleSync | quote }}
+  {{- with $p.roleMapping }}
+  {{ $prefix }}ROLE_MAPPING_CLAIM: {{ .claim | quote }}
+  {{ $prefix }}ROLE_MAPPING: {{ .mappings | toJson | quote }}
+  {{- end }}
+  {{- with $p.accessPolicy }}
+  {{ $prefix }}ACCESS_POLICY_CLAIM: {{ .claim | quote }}
+  {{ $prefix }}ACCESS_ALLOWED_VALUES: {{ .allowedValues | join "," | quote }}
+  {{- end }}
   {{- end }}
   {{- end }}
   {{- else if .Values.config.oidc.enabled }}
@@ -92,6 +101,15 @@ data:
   OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL: {{ .Values.config.oidc.autoLinkByEmail | quote }}
   OPENLICENSD_OIDC_ADMIN_SUBJECTS: {{ .Values.config.oidc.adminSubjects | quote }}
   OPENLICENSD_OIDC_ADMIN_OBJECT_IDS: {{ .Values.config.oidc.adminObjectIds | quote }}
+  OPENLICENSD_OIDC_ROLE_SYNC: {{ .Values.config.oidc.roleSync | quote }}
+  {{- with .Values.config.oidc.roleMapping }}
+  OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM: {{ .claim | quote }}
+  OPENLICENSD_OIDC_ROLE_MAPPING: {{ .mappings | toJson | quote }}
+  {{- end }}
+  {{- with .Values.config.oidc.accessPolicy }}
+  OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM: {{ .claim | quote }}
+  OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES: {{ .allowedValues | join "," | quote }}
+  {{- end }}
   OPENLICENSD_OIDC_ISSUER_URL: {{ required "config.oidc.issuerUrl is required when config.oidc.enabled is true" .Values.config.oidc.issuerUrl | quote }}
   OPENLICENSD_OIDC_CLIENT_ID: {{ required "config.oidc.clientId is required when config.oidc.enabled is true" .Values.config.oidc.clientId | quote }}
   OPENLICENSD_OIDC_REDIRECT_URL: {{ required "config.oidc.redirectUrl is required when config.oidc.enabled is true" .Values.config.oidc.redirectUrl | quote }}

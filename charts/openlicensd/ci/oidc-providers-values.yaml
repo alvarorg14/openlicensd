@@ -17,6 +17,17 @@ config:
         tenantId: 00000000-0000-4000-8000-000000000001
         identityPolicy: trusted_issuer
         emailAuthority: none
+        roleSync: on_create
+        roleMapping:
+          claim: roles
+          mappings:
+            OpenLicensd.Admin: admin
+            OpenLicensd.Operator: operator
+        accessPolicy:
+          claim: roles
+          allowedValues:
+            - OpenLicensd.Admin
+            - OpenLicensd.Operator
 secret:
   data:
     oidcClientSecrets:

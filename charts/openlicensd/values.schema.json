@@ -1,6 +1,24 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
+  "definitions": {
+    "oidcRoleMapping": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "claim": {"enum": ["roles", "groups"]},
+        "mappings": {"type": "object", "minProperties": 1, "additionalProperties": {"enum": ["admin", "operator", "viewer"]}}
+      },
+      "dependencies": {"claim": ["mappings"], "mappings": ["claim"]}
+    },
+    "oidcAccessPolicy": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "claim": {"enum": ["roles", "groups"]},
+        "allowedValues": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[^,\\s]([^,]*[^,\\s])?$"}}
+      },
+      "dependencies": {"claim": ["allowedValues"], "allowedValues": ["claim"]}
+    }
+  },
   "additionalProperties": false,
   "properties": {
     "replicaCount": {
@@ -465,6 +483,9 @@
                   "tenantId": {"type": "string"},
                   "autoProvision": {"type": "boolean"},
                   "autoLinkByEmail": {"type": "boolean"},
+                  "roleSync": {"enum": ["on_create"]},
+                  "roleMapping": {"$ref": "#/definitions/oidcRoleMapping"},
+                  "accessPolicy": {"$ref": "#/definitions/oidcAccessPolicy"},
                   "defaultRole": {"type": "string"},
                   "adminEmails": {"type": "array", "items": {"type": "string"}},
                   "adminSubjects": {"type": "array", "items": {"type": "string"}},
@@ -478,6 +499,9 @@
             "tenantId": {"type": "string"},
             "autoProvision": {"type": "boolean"},
             "autoLinkByEmail": {"type": "boolean"},
+            "roleSync": {"enum": ["on_create"]},
+            "roleMapping": {"$ref": "#/definitions/oidcRoleMapping"},
+            "accessPolicy": {"$ref": "#/definitions/oidcAccessPolicy"},
             "adminSubjects": {"type": "string"},
             "adminObjectIds": {"type": "string"},
             "legacyIssuer": {
