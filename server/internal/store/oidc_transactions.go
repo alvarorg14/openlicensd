@@ -24,12 +24,22 @@ func (s *Store) CreateOIDCTransaction(ctx context.Context, hash string, tx OIDCT
 
 // ConsumeOIDCTransaction atomically deletes a matching, unexpired transaction.
 func (s *Store) ConsumeOIDCTransaction(ctx context.Context, hash, bindingHash, providerID, issuer, clientID, redirectURL string) (*OIDCTransaction, error) {
-	return s.consumeOIDCTransaction(ctx, hash, bindingHash, providerID, issuer, clientID, redirectURL, []string{"login", "link"})
+	return s.consumeOIDCTransaction(ctx, hash, bindingHash, providerID, issuer, clientID, redirectURL, []string{"login", "link", "reauth"})
 }
 
 // ConsumeOIDCLinkConfirmation consumes only a link confirmation, never a login transaction.
 func (s *Store) ConsumeOIDCLinkConfirmation(ctx context.Context, hash, bindingHash, providerID, issuer, clientID, redirectURL string) (*OIDCTransaction, error) {
 	return s.consumeOIDCTransaction(ctx, hash, bindingHash, providerID, issuer, clientID, redirectURL, []string{"link_confirm"})
+}
+
+// PeekOIDCLinkConfirmation reads a bound pending confirmation without consuming it.
+func (s *Store) PeekOIDCLinkConfirmation(ctx context.Context, hash, bindingHash, providerID, issuer, clientID, redirectURL string) (*OIDCTransaction, error) {
+	var t OIDCTransaction
+	err := s.pool.QueryRow(ctx, `SELECT provider_id,issuer,client_id,redirect_url,payload,expires_at,purpose FROM oidc_auth_transactions WHERE state_hash=$1 AND binding_hash=$2 AND provider_id=$3 AND issuer=$4 AND client_id=$5 AND redirect_url=$6 AND expires_at>NOW() AND purpose='link_confirm'`, hash, bindingHash, providerID, issuer, clientID, redirectURL).Scan(&t.ProviderID, &t.Issuer, &t.ClientID, &t.RedirectURL, &t.Payload, &t.ExpiresAt, &t.Purpose)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &t, err
 }
 
 func (s *Store) consumeOIDCTransaction(ctx context.Context, hash, bindingHash, providerID, issuer, clientID, redirectURL string, purposes []string) (*OIDCTransaction, error) {

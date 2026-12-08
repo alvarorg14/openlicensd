@@ -243,5 +243,9 @@ func configureLegacyOIDC(ctx context.Context, st *store.Store, cfg *config.Confi
 		return fmt.Errorf("OIDC unavailable and no usable local login; configure the historical issuer or enable a recovery administrator: %w", migrationErr)
 	}
 	cfg.OIDC.Enabled = false
+	if cfg.OIDC.RevokeSessionsOnProviderDisable {
+		logger.Warn("provider-disable session revocation suspended while historical migration is unavailable")
+		cfg.OIDC.RevokeSessionsOnProviderDisable = false
+	}
 	return nil
 }

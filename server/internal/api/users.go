@@ -372,13 +372,6 @@ func (s *Server) handleDisableUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.store.RevokeAllUserSessions(r.Context(), id); err != nil {
-		logging.FromContext(r.Context()).Warn("revoke all user sessions failed",
-			slog.String("user_id", id.String()),
-			slog.Any("err", err),
-		)
-	}
-
 	auditResource(r.Context(), user.ID, user.Name)
 
 	writeJSON(w, http.StatusOK, userToResponse(user))

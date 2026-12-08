@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alvarorg14/openlicensd/server/internal/api"
 	"github.com/alvarorg14/openlicensd/server/internal/auth"
@@ -108,6 +110,22 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	if denied.Code == http.StatusOK {
 		t.Fatal("link without CSRF accepted")
 	}
+	if rec := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/second/link", nil, sessionCookies); rec.Code != http.StatusForbidden {
+		t.Fatalf("recent application session bypassed reauthentication: %d", rec.Code)
+	}
+	initialIdentity, err := st.GetIdentityByIssuerAndSubject(ctx, first.issuer, subject)
+	if err != nil || initialIdentity == nil {
+		t.Fatalf("initial identity: %+v %v", initialIdentity, err)
+	}
+	sessionCookie := findCookie(sessionCookies, auth.SessionCookieName)
+	sessionHash := sha256.Sum256([]byte(sessionCookie.Value))
+	activeSession, err := st.GetSessionByTokenHash(ctx, hex.EncodeToString(sessionHash[:]))
+	if err != nil || activeSession == nil {
+		t.Fatalf("session: %+v %v", activeSession, err)
+	}
+	if err = st.GrantOIDCReauthentication(ctx, user.ID, activeSession.ID, initialIdentity.ID, store.ReauthIdentityLink, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	begin := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/second/link", nil, sessionCookies)
 	if begin.Code != http.StatusOK {
 		t.Fatalf("start linking=%d %s", begin.Code, begin.Body.String())
@@ -144,6 +162,10 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	}
 	confirmation := map[string]string{"state": fragment.Get("oidc_link"), "provider": fragment.Get("provider")}
 	cookies := append(append([]*http.Cookie(nil), sessionCookies...), returned.Result().Cookies()...)
+	preview := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/preview", confirmation, cookies)
+	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), "New identity") {
+		t.Fatalf("preview=%d %s", preview.Code, preview.Body.String())
+	}
 	confirm := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/confirm", confirmation, cookies)
 	if confirm.Code != http.StatusCreated {
 		t.Fatalf("confirm=%d %s", confirm.Code, confirm.Body.String())
@@ -176,6 +198,86 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	}
 	if err = json.Unmarshal(me.Body.Bytes(), &current); err != nil || current.ID != user.ID || current.Role != store.RoleOperator {
 		t.Fatalf("linked login: %s %v", me.Body.String(), err)
+	}
+	// Cancelling a verified identity must consume the transaction without
+	// creating an association, and it cannot later be confirmed.
+	if err = st.GrantOIDCReauthentication(ctx, user.ID, activeSession.ID, initialIdentity.ID, store.ReauthIdentityLink, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	cancelStart := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/second/link", nil, sessionCookies)
+	if cancelStart.Code != http.StatusOK {
+		t.Fatalf("start cancel flow=%d %s", cancelStart.Code, cancelStart.Body.String())
+	}
+	if err = json.Unmarshal(cancelStart.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	cancelURL, err := url.Parse(body.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelSubject := "cancel-" + uuid.NewString()
+	second.pending["test-code"] = mockOIDCPending{nonce: cancelURL.Query().Get("nonce"), sub: cancelSubject, name: "Cancelled", tenantID: tenant, objectID: uuid.NewString(), omitEmail: true, omitEmailVerified: true}
+	cancelCallback := callback("/api/v1/auth/oidc/second/callback", cancelURL.Query().Get("state"), cancelStart.Result().Cookies())
+	cancelRedirect, err := url.Parse(cancelCallback.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelFragment, err := url.ParseQuery(cancelRedirect.Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelRequest := map[string]string{"state": cancelFragment.Get("oidc_link"), "provider": cancelFragment.Get("provider")}
+	cancelCookies := append(append([]*http.Cookie(nil), sessionCookies...), cancelCallback.Result().Cookies()...)
+	if rec := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/cancel", cancelRequest, cancelCookies); rec.Code != http.StatusNoContent {
+		t.Fatalf("cancel=%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/confirm", cancelRequest, cancelCookies); rec.Code != http.StatusBadRequest {
+		t.Fatalf("confirm after cancel=%d", rec.Code)
+	}
+	if cancelled, err := st.GetIdentityByIssuerAndSubject(ctx, second.issuer, cancelSubject); err != nil || cancelled != nil {
+		t.Fatalf("cancelled identity=%+v err=%v", cancelled, err)
+	}
+	// An identity revoked after the provider callback remains blocked when the
+	// pending confirmation is submitted.
+	if err = st.GrantOIDCReauthentication(ctx, user.ID, activeSession.ID, initialIdentity.ID, store.ReauthIdentityLink, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	revokedSubject := "inflight-" + uuid.NewString()
+	reserved, err := st.CreateUserIdentity(ctx, store.UserIdentity{UserID: user.ID, ProviderID: "second", Issuer: second.issuer, Subject: revokedSubject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedStart := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/second/link", nil, sessionCookies)
+	if revokedStart.Code != http.StatusOK {
+		t.Fatalf("start revoked flow=%d %s", revokedStart.Code, revokedStart.Body.String())
+	}
+	if err = json.Unmarshal(revokedStart.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	revokedURL, err := url.Parse(body.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.pending["test-code"] = mockOIDCPending{nonce: revokedURL.Query().Get("nonce"), sub: revokedSubject, name: "Revoked", tenantID: tenant, objectID: uuid.NewString(), omitEmail: true, omitEmailVerified: true}
+	revokedCallback := callback("/api/v1/auth/oidc/second/callback", revokedURL.Query().Get("state"), revokedStart.Result().Cookies())
+	revokedRedirect, err := url.Parse(revokedCallback.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedFragment, err := url.ParseQuery(revokedRedirect.Fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = migrationConn.Exec(ctx, `UPDATE user_identities SET state='revoked' WHERE id=$1`, reserved.ID); err != nil {
+		t.Fatal(err)
+	}
+	revokedRequest := map[string]string{"state": revokedFragment.Get("oidc_link"), "provider": revokedFragment.Get("provider")}
+	revokedCookies := append(append([]*http.Cookie(nil), sessionCookies...), revokedCallback.Result().Cookies()...)
+	if rec := doJSON(t, handler, http.MethodPost, "/api/v1/auth/identities/confirm", revokedRequest, revokedCookies); rec.Code != http.StatusConflict {
+		t.Fatalf("confirm revoked identity=%d %s", rec.Code, rec.Body.String())
+	}
+	if err = st.GrantOIDCReauthentication(ctx, user.ID, activeSession.ID, initialIdentity.ID, store.ReauthIdentityUnlink, time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	removed := doJSON(t, handler, http.MethodDelete, "/api/v1/auth/identities/"+identity.ID.String(), nil, sessionCookies)
 	if removed.Code != http.StatusNoContent {
@@ -229,6 +331,14 @@ func TestAdminIdentityProvisionAndUnlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookies := login(t, handler, adminEmail, password)
+	reauthenticate := func() {
+		t.Helper()
+		resp := doJSON(t, handler, http.MethodPost, "/api/v1/auth/reauthenticate", map[string]string{"password": password, "scope": store.ReauthIdentityAdmin}, cookies)
+		if resp.Code != http.StatusNoContent {
+			t.Fatalf("reauthentication=%d %s", resp.Code, resp.Body.String())
+		}
+	}
+	reauthenticate()
 	subject := "subject-" + uuid.NewString()
 	path := "/api/v1/users/" + target.ID.String() + "/identities"
 	request := map[string]any{"provider": "default", "subject": subject, "confirm": true}
@@ -246,6 +356,7 @@ func TestAdminIdentityProvisionAndUnlink(t *testing.T) {
 	if err != nil || identity == nil || identity.UserID != target.ID || identity.EmailVerified != nil {
 		t.Fatalf("identity=%+v err=%v", identity, err)
 	}
+	reauthenticate()
 	if duplicate := doJSON(t, handler, http.MethodPost, path, request, cookies); duplicate.Code != http.StatusConflict {
 		t.Fatalf("duplicate=%d", duplicate.Code)
 	}
@@ -257,6 +368,36 @@ func TestAdminIdentityProvisionAndUnlink(t *testing.T) {
 	if del.Code != http.StatusNoContent {
 		t.Fatalf("admin unlink=%d %s", del.Code, del.Body.String())
 	}
+	reservations := doJSON(t, handler, http.MethodGet, "/api/v1/identities", nil, cookies)
+	if reservations.Code != http.StatusOK || !strings.Contains(reservations.Body.String(), result.ID.String()) {
+		t.Fatalf("identity reservation list=%d %s", reservations.Code, reservations.Body.String())
+	}
+	transition := "/api/v1/identities/" + result.ID.String() + "/"
+	if withoutProof := doJSON(t, handler, http.MethodPost, transition+"revoke", map[string]bool{"confirm": true}, cookies); withoutProof.Code != http.StatusForbidden {
+		t.Fatalf("revocation without proof=%d", withoutProof.Code)
+	}
+	reauthenticate()
+	if withoutConfirm := doJSON(t, handler, http.MethodPost, transition+"revoke", map[string]bool{"confirm": false}, cookies); withoutConfirm.Code != http.StatusBadRequest {
+		t.Fatalf("revocation without confirmation=%d", withoutConfirm.Code)
+	}
+	if revoke := doJSON(t, handler, http.MethodPost, transition+"revoke", map[string]bool{"confirm": true}, cookies); revoke.Code != http.StatusNoContent {
+		t.Fatalf("revoke=%d %s", revoke.Code, revoke.Body.String())
+	}
+	if reuse := doJSON(t, handler, http.MethodPost, transition+"restore", map[string]bool{"confirm": true}, cookies); reuse.Code != http.StatusForbidden {
+		t.Fatalf("reused proof=%d", reuse.Code)
+	}
+	reauthenticate()
+	if restore := doJSON(t, handler, http.MethodPost, transition+"restore", map[string]bool{"confirm": true}, cookies); restore.Code != http.StatusNoContent {
+		t.Fatalf("restore=%d %s", restore.Code, restore.Body.String())
+	}
+	reauthenticate()
+	if revoke := doJSON(t, handler, http.MethodPost, transition+"revoke", map[string]bool{"confirm": true}, cookies); revoke.Code != http.StatusNoContent {
+		t.Fatalf("second revoke=%d %s", revoke.Code, revoke.Body.String())
+	}
+	reauthenticate()
+	if release := doJSON(t, handler, http.MethodPost, transition+"release", map[string]bool{"confirm": true}, cookies); release.Code != http.StatusNoContent {
+		t.Fatalf("release=%d %s", release.Code, release.Body.String())
+	}
 	saved, err := st.GetUserByID(ctx, target.ID)
 	if err != nil || saved == nil || saved.Role != store.RoleViewer {
 		t.Fatalf("target changed: %+v %v", saved, err)
@@ -264,5 +405,85 @@ func TestAdminIdentityProvisionAndUnlink(t *testing.T) {
 	events, total, err := st.ListAuditEvents(ctx, store.AuditEventListParams{ListParams: store.ListParams{Limit: 100}, Action: "identity.admin_link"})
 	if err != nil || total == 0 || events[0].ActorUserID == nil || *events[0].ActorUserID != admin.ID {
 		t.Fatalf("admin audit missing: %d %v", total, err)
+	}
+}
+
+func TestOIDCReauthenticationRequiresFreshSignedAuthTime(t *testing.T) {
+	idp := newMockOIDCProvider(t, "reauth-client")
+	handler, _ := setupOIDCTestEnv(t, idp, "http://example.com/api/v1/auth/oidc/callback")
+	subject := "reauth-" + uuid.NewString()
+	email := "reauth-" + uuid.NewString() + "@example.com"
+	state, nonce, challenge, loginCookies := startOIDCLogin(t, handler)
+	idp.pending["test-code"] = mockOIDCPending{nonce: nonce, sub: subject, email: email, challenge: challenge}
+	signedIn := completeOIDCCallback(t, handler, loginCookies, state)
+	if signedIn.Header().Get("Location") != "/licenses" {
+		t.Fatalf("initial login: %s", signedIn.Header().Get("Location"))
+	}
+	cookies := signedIn.Result().Cookies()
+	scope := store.ReauthIdentityLink
+	status := func() bool {
+		t.Helper()
+		rec := doJSON(t, handler, http.MethodGet, "/api/v1/auth/reauthenticate?scope="+url.QueryEscape(scope), nil, cookies)
+		var out struct {
+			Verified bool `json:"verified"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("status=%d %s", rec.Code, rec.Body.String())
+		}
+		return out.Verified
+	}
+	if status() {
+		t.Fatal("normal OIDC login granted fresh assurance")
+	}
+	cases := []struct {
+		name     string
+		authTime any
+		subject  string
+		valid    bool
+	}{
+		{"missing", nil, subject, false}, {"stale", time.Now().Add(-10 * time.Minute).Unix(), subject, false}, {"before request", time.Now().Add(-2 * time.Minute).Unix(), subject, false}, {"future", time.Now().Add(5 * time.Minute).Unix(), subject, false}, {"string", fmt.Sprint(time.Now().Unix()), subject, false}, {"wrong subject", time.Now().Unix(), "another-subject", false}, {"fresh", time.Now().Unix(), subject, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := doJSON(t, handler, http.MethodPost, "/api/v1/auth/reauthenticate/default", map[string]string{"scope": scope, "return_to": "/account"}, cookies)
+			if start.Code != http.StatusOK {
+				t.Fatalf("start=%d %s", start.Code, start.Body.String())
+			}
+			var body struct {
+				URL string `json:"authorization_url"`
+			}
+			if err := json.Unmarshal(start.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			u, err := url.Parse(body.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Query().Get("max_age") != "0" || u.Query().Get("prompt") != "login" {
+				t.Fatalf("missing fresh authentication request: %s", body.URL)
+			}
+			overrides := map[string]any{}
+			if tc.authTime != nil {
+				overrides["auth_time"] = tc.authTime
+			}
+			idp.pending["test-code"] = mockOIDCPending{nonce: u.Query().Get("nonce"), sub: tc.subject, email: email, challenge: u.Query().Get("code_challenge"), tokenOverrides: overrides}
+			result := completeOIDCCallback(t, handler, start.Result().Cookies(), u.Query().Get("state"))
+			if got := strings.Contains(result.Header().Get("Location"), "reauth=success"); got != tc.valid {
+				t.Fatalf("callback=%s", result.Header().Get("Location"))
+			}
+			if status() != tc.valid {
+				t.Fatalf("verified status does not match %v", tc.valid)
+			}
+			if tc.valid {
+				other := doJSON(t, handler, http.MethodGet, "/api/v1/auth/reauthenticate?scope="+url.QueryEscape(store.ReauthIdentityAdmin), nil, cookies)
+				if !strings.Contains(other.Body.String(), `"verified":false`) {
+					t.Fatalf("scope leaked: %s", other.Body.String())
+				}
+				replay := completeOIDCCallback(t, handler, start.Result().Cookies(), u.Query().Get("state"))
+				if strings.Contains(replay.Header().Get("Location"), "reauth=success") {
+					t.Fatal("replayed reauthentication accepted")
+				}
+			}
+		})
 	}
 }

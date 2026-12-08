@@ -288,20 +288,25 @@ func (s *Store) SetUserPassword(ctx context.Context, id uuid.UUID, passwordHash 
 	if _, err := bcrypt.Cost([]byte(passwordHash)); err != nil {
 		return errors.New("invalid password hash")
 	}
-	const q = `
-		UPDATE users
-		SET password_hash = $2, updated_at = NOW()
-		WHERE id = $1
-	`
-
-	tag, err := s.pool.Exec(ctx, q, id, passwordHash)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2,updated_at=NOW() WHERE id=$1`, id, passwordHash)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return pgx.ErrNoRows
 	}
-	return nil
+	if _, err = tx.Exec(ctx, `UPDATE sessions SET reauthenticated_at=NULL,reauthentication_scope=NULL,reauthentication_method=NULL,reauthentication_identity_id=NULL WHERE user_id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) SetUserDisabled(ctx context.Context, id uuid.UUID, disabled bool, availability ...AuthAvailability) (*User, error) {
@@ -333,6 +338,9 @@ func (s *Store) SetUserDisabled(ctx context.Context, id uuid.UUID, disabled bool
 
 	u, err := s.setUserDisabled(ctx, tx, id, disabled)
 	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL`, id); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -391,6 +399,11 @@ func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID, availability ...Au
 		}
 	}
 
+	// Retain issuer/subject reservations after account deletion. The IdP itself
+	// is unaffected; explicit release is required before reassignment.
+	if _, err = tx.Exec(ctx, `UPDATE user_identities SET state='revoked',email=NULL,email_verified=NULL,preferred_username=NULL,tenant_id=NULL,object_id=NULL,updated_at=NOW() WHERE user_id=$1`, id); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
 	if err != nil {
 		return false, err
@@ -427,7 +440,7 @@ func ensureNotLastEnabledAdminTx(ctx context.Context, tx pgx.Tx, targetID uuid.U
 	rows, err := tx.Query(ctx, `
 		SELECT id, COALESCE(email,''), password_hash,
 		       (locked_until IS NULL OR locked_until <= NOW()),
-		       EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=users.id AND i.issuer=ANY($1::text[]))
+		       EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=users.id AND i.state='active' AND i.issuer=ANY($1::text[]))
 		FROM users
 		WHERE role = 'admin' AND disabled_at IS NULL
 		ORDER BY id

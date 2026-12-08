@@ -246,6 +246,87 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
       security: []
 
+  /api/v1/auth/reauthenticate:
+    get:
+      tags: [Auth]
+      summary: Check for an unconsumed scoped reauthentication proof
+      operationId: getReauthenticationStatus
+      security: [{sessionAuth: []}]
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          schema: {type: string, enum: [identity.link, identity.unlink, identity.admin]}
+      responses:
+        "200":
+          description: Proof status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verified]
+                properties:
+                  verified: {type: boolean}
+        "400": {description: Invalid scope}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Auth]
+      summary: Reauthenticate with a local password
+      operationId: reauthenticateLocal
+      security: [{sessionAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, scope]
+              properties:
+                password: {type: string, format: password}
+                scope: {type: string, enum: [identity.link, identity.unlink, identity.admin]}
+      responses:
+        "204": {description: Scoped proof granted for five minutes and one operation}
+        "400": {description: Invalid request}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/auth/reauthenticate/{provider}:
+    post:
+      tags: [Auth]
+      summary: Start fresh OIDC reauthentication
+      description: Requires an active identity for the provider. The signed ID token must include a recent auth_time.
+      operationId: reauthenticateOIDC
+      security: [{sessionAuth: []}]
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope]
+              properties:
+                scope: {type: string, enum: [identity.link, identity.unlink, identity.admin]}
+                return_to: {type: string}
+      responses:
+        "200":
+          description: Authorization URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url]
+                properties:
+                  authorization_url: {type: string, format: uri}
+        "400": {description: Invalid request}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: Provider unavailable}
+
   /api/v1/auth/identities:
     get:
       tags: [Auth]
@@ -269,7 +350,7 @@ paths:
     post:
       tags: [Auth]
       summary: Start an identity linking flow
-      description: Requires a session established within five minutes and CSRF protection.
+      description: Requires a scoped, one-use identity.link reauthentication proof and CSRF protection.
       operationId: startIdentityLink
       security:
         - sessionAuth: []
@@ -291,6 +372,47 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: Provider is unavailable }
+
+  /api/v1/auth/identities/preview:
+    post:
+      tags: [Auth]
+      summary: Preview the identity before linking
+      operationId: previewIdentityLink
+      security: [{sessionAuth: []}]
+      requestBody:
+        $ref: "#/components/requestBodies/IdentityLinkTransaction"
+      responses:
+        "200":
+          description: Provider supplied identity details
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider_name, provider_type, name, email, email_verified, tenant_id]
+                properties:
+                  provider_name: {type: string}
+                  provider_type: {type: string}
+                  name: {type: string}
+                  email: {type: ["string", "null"]}
+                  email_verified: {type: ["boolean", "null"]}
+                  tenant_id: {type: ["string", "null"]}
+        "400": {description: Invalid transaction}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": {description: Identity cannot be linked}
+
+  /api/v1/auth/identities/cancel:
+    post:
+      tags: [Auth]
+      summary: Cancel a pending identity link
+      operationId: cancelIdentityLink
+      security: [{sessionAuth: []}]
+      requestBody:
+        $ref: "#/components/requestBodies/IdentityLinkTransaction"
+      responses:
+        "204": {description: Transaction cancelled}
+        "400": {description: Invalid transaction}
+        "401": { $ref: "#/components/responses/Unauthorized" }
 
   /api/v1/auth/identities/confirm:
     post:
@@ -324,7 +446,7 @@ paths:
     delete:
       tags: [Auth]
       summary: Unlink a current user's identity
-      description: Requires recent authentication and another usable authentication method.
+      description: Requires a scoped, one-use identity.unlink reauthentication proof and another usable authentication method.
       operationId: unlinkOwnIdentity
       security:
         - sessionAuth: []
@@ -665,6 +787,91 @@ paths:
         "504":
           $ref: "#/components/responses/GatewayTimeout"
 
+  /api/v1/identities:
+    get:
+      tags: [Users]
+      summary: List detached and revoked identity reservations
+      operationId: listIdentityReservations
+      security: [{sessionAuth: []}, {bearerAuth: []}]
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, default: 1}
+        - name: page_size
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+      responses:
+        "200":
+          description: Paginated identity reservations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, page_size, total, total_pages]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, user_id, provider_id, issuer, subject, state]
+                      properties:
+                        id: {type: string, format: uuid}
+                        user_id: {type: ["string", "null"], format: uuid}
+                        provider_id: {type: string}
+                        issuer: {type: string}
+                        subject: {type: string}
+                        state: {type: string, enum: [detached, revoked]}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  total: {type: integer}
+                  total_pages: {type: integer}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/identities/{identity_id}/{action}:
+    post:
+      tags: [Users]
+      summary: Revoke, restore, or release an identity
+      description: Requires an administrator session and a scoped, one-use identity.admin proof. Release permits future reassignment without transferring roles or resources.
+      operationId: transitionIdentity
+      security: [{sessionAuth: []}]
+      parameters:
+        - name: identity_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: action
+          in: path
+          required: true
+          schema: {type: string, enum: [revoke, restore, release]}
+      requestBody:
+        $ref: "#/components/requestBodies/ExplicitConfirmation"
+      responses:
+        "204": {description: Identity transitioned}
+        "400": {description: Invalid request}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: Identity or action not found}
+        "409": {description: Transition is not allowed}
+
+  /api/v1/users/{id}/sessions/revoke:
+    post:
+      tags: [Users]
+      summary: Revoke all sessions for a user
+      description: Requires an administrator session and a scoped, one-use identity.admin proof.
+      operationId: revokeUserSessions
+      security: [{sessionAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        $ref: "#/components/requestBodies/ExplicitConfirmation"
+      responses:
+        "204": {description: Sessions revoked}
+        "400": {description: Invalid request}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: User not found}
+
   /api/v1/users/{id}/identities:
     parameters:
       - name: id
@@ -688,7 +895,7 @@ paths:
     post:
       tags: [Users]
       summary: Provision an operator-confirmed immutable OIDC subject
-      description: Requires a recent administrator session. The administrator must verify the exact issuer-scoped subject out of band; email and usernames are not substitutes.
+      description: Requires a scoped, one-use identity.admin reauthentication proof. The administrator must verify the exact issuer-scoped subject out of band; email and usernames are not substitutes.
       operationId: provisionUserIdentity
       security: [{sessionAuth: []}]
       requestBody:
@@ -2448,6 +2655,26 @@ components:
           example:
             error: rate limit exceeded
 
+  requestBodies:
+    IdentityLinkTransaction:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [state, provider]
+            properties:
+              state: {type: string}
+              provider: {type: string}
+    ExplicitConfirmation:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [confirm]
+            properties:
+              confirm: {type: boolean, const: true}
   schemas:
     Error:
       type: object
@@ -2830,7 +3057,7 @@ components:
 
     UserIdentity:
       type: object
-      required: [id, provider_id, provider_name, provider_type, issuer, subject, tenant_id, object_id, created_at, last_login_at, available]
+      required: [id, provider_id, provider_name, provider_type, issuer, subject, tenant_id, object_id, created_at, last_login_at, available, state]
       properties:
         id: {type: string, format: uuid}
         provider_id: {type: string}
@@ -2843,6 +3070,7 @@ components:
         created_at: {type: string, format: date-time}
         last_login_at: {type: ["string", "null"], format: date-time}
         available: {type: boolean}
+        state: {type: string, enum: [active, detached, revoked]}
 
     AuthProviders:
       type: object

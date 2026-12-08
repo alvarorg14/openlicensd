@@ -260,6 +260,9 @@ func TestUnlinkDoesNotCountLockedLocalLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = st.GrantOIDCReauthentication(ctx, user.ID, session.ID, identity.ID, store.ReauthIdentityUnlink, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err = st.RecordFailedLogin(ctx, user.ID, 1, time.Hour); err != nil {
 		t.Fatal(err)
 	}

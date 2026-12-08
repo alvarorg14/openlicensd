@@ -54,7 +54,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, logger *slog.
 
 	srv := &Server{
 		cfg:   cfg,
-		auth:  auth.NewService(st, sessionTTL, cfg.CookieSecure, logger),
+		auth:  auth.NewService(st, sessionTTL, cfg.CookieSecure, logger, time.Duration(cfg.SessionMaxLifetimeHours)*time.Hour),
 		store: st,
 		limiter: ratelimit.New(cfg.RateLimit, ratelimit.Deps{
 			Buckets: st,
@@ -89,6 +89,21 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, logger *slog.
 		}
 		srv.oidcProviders[providerCfg.ID] = &oidcProvider{config: providerCfg, client: client}
 		srv.oidcOrder = append(srv.oidcOrder, providerCfg.ID)
+	}
+	if cfg.OIDC.RevokeSessionsOnProviderDisable {
+		issuers := make([]string, 0, len(srv.oidcOrder))
+		for _, id := range srv.oidcOrder {
+			issuers = append(issuers, srv.oidcProviders[id].config.IssuerURL)
+		}
+		if st == nil {
+			return nil, fmt.Errorf("provider session policy requires a database")
+		}
+		count, err := st.RevokeSessionsForDisabledOIDCIssuers(ctx, issuers)
+		if err != nil {
+			return nil, fmt.Errorf("revoke disabled provider sessions: %w", err)
+		}
+		srv.auth.SetEnabledOIDCIssuers(issuers)
+		logger.Info("disabled provider session policy applied", slog.Int64("revoked_sessions", count))
 	}
 
 	return srv, nil
@@ -138,9 +153,14 @@ func (s *Server) Router(staticHandler http.Handler) http.Handler {
 			r.Get("/auth/me", s.handleMe)
 			r.Post("/auth/logout", s.handleLogout)
 			r.Post("/auth/password", s.handleChangeOwnPassword)
+			r.Post("/auth/reauthenticate", s.handleLocalReauthentication)
+			r.Get("/auth/reauthenticate", s.handleReauthenticationStatus)
+			r.Post("/auth/reauthenticate/{provider}", s.handleStartOIDCReauthentication)
 			r.Get("/auth/identities", s.handleOwnIdentities)
 			r.Post("/auth/identities/{provider}/link", s.handleStartIdentityLink)
 			r.Post("/auth/identities/confirm", s.handleConfirmIdentityLink)
+			r.Post("/auth/identities/preview", s.handlePreviewIdentityLink)
+			r.Post("/auth/identities/cancel", s.handleCancelIdentityLink)
 			r.Delete("/auth/identities/{identity_id}", s.handleUnlinkIdentity)
 
 			r.Group(func(r chi.Router) {
@@ -181,9 +201,12 @@ func (s *Server) Router(staticHandler http.Handler) http.Handler {
 
 				r.Post("/users", s.handleCreateUser)
 				r.Get("/users", s.handleListUsers)
+				r.Get("/identities", s.handleIdentityReservations)
+				r.Post("/identities/{identity_id}/{action}", s.handleAdminIdentityTransition)
 				r.Get("/users/{id}", s.handleGetUser)
 				r.Get("/users/{id}/identities", s.handleUserIdentities)
 				r.Post("/users/{id}/identities", s.handleAdminProvisionIdentity)
+				r.Post("/users/{id}/sessions/revoke", s.handleAdminRevokeUserSessions)
 				r.Delete("/users/{id}/identities/{identity_id}", s.handleAdminUnlinkIdentity)
 				r.Patch("/users/{id}", s.handleUpdateUser)
 				r.Patch("/users/{id}/password", s.handleSetUserPassword)

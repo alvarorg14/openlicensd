@@ -16,6 +16,13 @@ import (
 
 // ErrLegacyOIDCMigration indicates that historical OIDC identities require operator action.
 var ErrLegacyOIDCMigration = errors.New("legacy OIDC identities require migration: configure OPENLICENSD_OIDC_LEGACY_ISSUER with the confirmed historical issuer")
+var ErrIdentityInactive = errors.New("external identity is detached or revoked")
+
+const (
+	IdentityActive   = "active"
+	IdentityDetached = "detached"
+	IdentityRevoked  = "revoked"
+)
 
 // LegacyOIDCPendingCount reports how many historical identities still need backfill.
 func (s *Store) LegacyOIDCPendingCount(ctx context.Context) (int64, error) {
@@ -28,24 +35,24 @@ func (s *Store) LegacyOIDCPendingCount(ctx context.Context) (int64, error) {
 // availability, access policies, or whether the account can authenticate.
 func (s *Store) HasPotentialOIDCAdminLogin(ctx context.Context, issuers []string) (bool, error) {
 	var exists bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id WHERE u.role='admin' AND u.disabled_at IS NULL AND i.issuer=ANY($1::text[]))`, issuers).Scan(&exists)
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id WHERE u.role='admin' AND u.disabled_at IS NULL AND i.state='active' AND i.issuer=ANY($1::text[]))`, issuers).Scan(&exists)
 	return exists, err
 }
 
 type UserIdentity struct {
 	ID, UserID                                   uuid.UUID
-	ProviderID, Issuer, Subject                  string
+	ProviderID, Issuer, Subject, State           string
 	Email, PreferredUsername, TenantID, ObjectID *string
 	EmailVerified                                *bool
 	CreatedAt, UpdatedAt                         time.Time
 	LastLoginAt                                  *time.Time
 }
 
-const identityColumns = `id, user_id, provider_id, issuer, subject, email, email_verified, preferred_username, tenant_id, object_id, created_at, updated_at, last_login_at`
+const identityColumns = `id, COALESCE(user_id, '00000000-0000-0000-0000-000000000000'::uuid), provider_id, issuer, subject, state, email, email_verified, preferred_username, tenant_id, object_id, created_at, updated_at, last_login_at`
 
 func scanIdentity(row pgx.Row) (*UserIdentity, error) {
 	var i UserIdentity
-	err := row.Scan(&i.ID, &i.UserID, &i.ProviderID, &i.Issuer, &i.Subject, &i.Email, &i.EmailVerified, &i.PreferredUsername, &i.TenantID, &i.ObjectID, &i.CreatedAt, &i.UpdatedAt, &i.LastLoginAt)
+	err := row.Scan(&i.ID, &i.UserID, &i.ProviderID, &i.Issuer, &i.Subject, &i.State, &i.Email, &i.EmailVerified, &i.PreferredUsername, &i.TenantID, &i.ObjectID, &i.CreatedAt, &i.UpdatedAt, &i.LastLoginAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -81,11 +88,17 @@ func (s *Store) CreateUserIdentity(ctx context.Context, i UserIdentity) (*UserId
 	return result, nil
 }
 func (s *Store) UpdateIdentityProfile(ctx context.Context, id uuid.UUID, email *string, verified *bool, username, tenantID, objectID *string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE user_identities SET email=$2,email_verified=$3,preferred_username=$4,tenant_id=$5,object_id=$6,updated_at=NOW() WHERE id=$1`, id, email, verified, username, tenantID, objectID)
+	tag, err := s.pool.Exec(ctx, `UPDATE user_identities SET email=$2,email_verified=$3,preferred_username=$4,tenant_id=$5,object_id=$6,updated_at=NOW() WHERE id=$1 AND state='active'`, id, email, verified, username, tenantID, objectID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrIdentityInactive
+	}
 	return err
 }
 func (s *Store) UpdateIdentityLastLogin(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `UPDATE user_identities SET last_login_at=NOW(),updated_at=NOW() WHERE id=$1`, id)
+	tag, err := s.pool.Exec(ctx, `UPDATE user_identities SET last_login_at=NOW(),updated_at=NOW() WHERE id=$1 AND state='active'`, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrIdentityInactive
+	}
 	return err
 }
 func (s *Store) CreateUserWithIdentity(ctx context.Context, email, name string, role Role, issuer, subject string) (*User, error) {
@@ -94,6 +107,9 @@ func (s *Store) CreateUserWithIdentity(ctx context.Context, email, name string, 
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
 	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO users (email,name,role,auth_provider) VALUES ($1,$2,$3,'oidc') RETURNING `+userColumns, strings.ToLower(strings.TrimSpace(email)), name, role))
 	if err != nil {
 		return nil, mapInsertError(err)
@@ -115,6 +131,9 @@ func (s *Store) ProvisionOIDCUser(ctx context.Context, accountEmail *string, nam
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
 	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO users (email,name,role,auth_provider) VALUES ($1,$2,$3,'oidc') RETURNING `+userColumns, accountEmail, name, role))
 	if err != nil {
 		return nil, mapInsertError(err)
@@ -231,6 +250,9 @@ func (s *Store) LinkOIDCByEmail(ctx context.Context, userID uuid.UUID, i UserIde
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
 	u, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1 FOR UPDATE`, userID))
 	if err != nil {
 		return nil, err
@@ -257,4 +279,44 @@ func (s *Store) LinkOIDCByEmail(ctx context.Context, userID uuid.UUID, i UserIde
 		return nil, err
 	}
 	return u, nil
+}
+
+// SyncOIDCIdentityProfile updates observed claims only while the same active
+// identity still belongs to the enabled user. The lifecycle lock serializes
+// this update with detach, revocation and account deletion.
+func (s *Store) SyncOIDCIdentityProfile(ctx context.Context, userID, identityID uuid.UUID, name string, picture, email *string, verified *bool, username, tenantID, objectID *string) (*User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
+	var enabled bool
+	if err = tx.QueryRow(ctx, `SELECT disabled_at IS NULL FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&enabled); err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, ErrIdentityInactive
+	}
+	var active bool
+	if err = tx.QueryRow(ctx, `SELECT state='active' FROM user_identities WHERE id=$1 AND user_id=$2 FOR UPDATE`, identityID, userID).Scan(&active); err != nil {
+		return nil, err
+	}
+	if !active {
+		return nil, ErrIdentityInactive
+	}
+	user, err := scanUser(tx.QueryRow(ctx, `UPDATE users SET name=$2,picture_url=COALESCE($3,picture_url),updated_at=NOW() WHERE id=$1 RETURNING `+userColumns, userID, name, picture))
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE user_identities SET email=$2,email_verified=$3,preferred_username=$4,tenant_id=$5,object_id=$6,last_login_at=NOW(),updated_at=NOW() WHERE id=$1`, identityID, email, verified, username, tenantID, objectID)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return user, nil
 }

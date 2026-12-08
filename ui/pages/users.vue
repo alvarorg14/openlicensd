@@ -111,6 +111,23 @@
       </template>
     </UCard>
 
+    <UCard>
+      <template #header><h3 class="font-medium">Detached and revoked identities</h3></template>
+      <p class="text-sm text-muted mb-3">These identities cannot automatically create accounts. Releasing one permits future provisioning or reassignment.</p>
+      <UAlert v-if="reservationError" color="error" variant="subtle" :title="reservationError" />
+      <p v-if="!reservations.length" class="text-sm text-muted">No identity reservations on this page.</p>
+      <div v-for="identity in reservations" :key="identity.id" class="border-t border-default py-3 space-y-2 text-sm break-all">
+        <div><strong>{{ identity.provider_id }}</strong> · {{ identity.state }} · {{ identity.issuer }} · {{ identity.subject }}</div>
+        <div>Original user: {{ identity.user_id || 'Deleted account' }}</div>
+        <div class="flex flex-wrap gap-2">
+          <UButton v-if="identity.state === 'detached'" size="xs" color="error" variant="outline" @click="openTransition(identity, 'revoke')">Revoke</UButton>
+          <UButton v-if="identity.state === 'revoked' && identity.user_id" size="xs" color="primary" variant="outline" @click="openTransition(identity, 'restore')">Restore</UButton>
+          <UButton size="xs" color="error" variant="outline" @click="openTransition(identity, 'release')">Release</UButton>
+        </div>
+      </div>
+      <UPagination v-if="reservationTotal > 25" :page="reservationPage" :items-per-page="25" :total="reservationTotal" @update:page="setReservationPage" />
+    </UCard>
+
     <UserFormModal v-model:open="showForm" :user="editingUser" @saved="refresh" />
 
     <ResetUserPasswordModal v-model:open="showReset" :user="resetTarget" />
@@ -124,10 +141,16 @@
       :items="detailsItems"
     >
       <template #top>
+        <UButton size="xs" color="error" variant="outline" @click="showRevokeSessions = true">Revoke all sessions</UButton>
         <div v-for="identity in userIdentities[detailsUser?.id ?? ''] ?? []" :key="identity.id" class="space-y-1 text-xs text-muted break-all border-b border-default pb-3">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-medium text-highlighted">{{ identity.provider_name }} ({{ identity.provider_type }})</span>
-            <UButton size="xs" color="error" variant="ghost" @click="openUnlink(identity)">Remove</UButton>
+            <span class="font-medium text-highlighted">{{ identity.provider_name }} ({{ identity.provider_type }}) · {{ identity.state }}</span>
+            <div class="flex gap-1">
+              <UButton v-if="identity.state === 'active'" size="xs" color="error" variant="ghost" @click="openUnlink(identity)">Unlink</UButton>
+              <UButton v-if="identity.state !== 'revoked'" size="xs" color="error" variant="ghost" @click="openTransition(identity, 'revoke')">Revoke</UButton>
+              <UButton v-if="identity.state === 'revoked'" size="xs" color="primary" variant="ghost" @click="openTransition(identity, 'restore')">Restore</UButton>
+              <UButton v-if="identity.state !== 'active'" size="xs" color="error" variant="ghost" @click="openTransition(identity, 'release')">Release</UButton>
+            </div>
           </div>
           <div>Issuer: {{ identity.issuer }}</div>
           <div>Subject: {{ identity.subject }}</div>
@@ -142,13 +165,16 @@
     <ConfirmModal
       v-model:open="showUnlinkConfirm"
       title="Remove authentication method"
-      :description="`Remove ${unlinkTarget?.provider_name ?? 'this identity'}? The provider may still provision a new account later.`"
-      confirm-label="Remove"
+      :description="`Unlink ${unlinkTarget?.provider_name ?? 'this identity'}? It will remain reserved and cannot automatically create another account.`"
+      confirm-label="Unlink"
       confirm-color="error"
       :loading="unlinking"
       :error="unlinkError"
       @confirm="confirmUnlink"
     />
+    <ConfirmModal v-model:open="showTransition" :title="`${transitionAction} identity`" :description="transitionDescription" :confirm-label="transitionAction" confirm-color="error" :loading="transitioning" :error="reservationError" @confirm="confirmTransition" />
+    <ConfirmModal v-model:open="showRevokeSessions" title="Revoke sessions" description="Revoke all OpenLicensd sessions for this user? They will need to sign in again." confirm-label="Revoke sessions" confirm-color="error" :loading="transitioning" :error="reservationError" @confirm="confirmRevokeSessions" />
+    <ReauthenticateModal v-model:open="showReauthentication" scope="identity.admin" @verified="continueAfterReauthentication" />
 
     <ConfirmModal
       v-model:open="showDeleteConfirm"
@@ -177,6 +203,7 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { DetailItem, User, UserIdentity } from '~/types'
+import { getCsrfToken } from '~/composables/useAuth'
 
 definePageMeta({
   middleware: ['auth', 'admin']
@@ -209,6 +236,73 @@ const showUnlinkConfirm = ref(false)
 const unlinkTarget = ref<UserIdentity | null>(null)
 const unlinkError = ref('')
 const unlinking = ref(false)
+type Reservation = { id: string; user_id: string | null; provider_id: string; issuer: string; subject: string; state: 'detached' | 'revoked' }
+const reservations = ref<Reservation[]>([])
+const reservationPage = ref(1)
+const reservationTotal = ref(0)
+const reservationError = ref('')
+const showTransition = ref(false)
+const showRevokeSessions = ref(false)
+const transitionTarget = ref<{ id: string; subject: string } | null>(null)
+const transitionAction = ref<'revoke' | 'restore' | 'release'>('revoke')
+const transitioning = ref(false)
+const showReauthentication = ref(false)
+const { verified } = useReauthentication()
+let pendingAdminAction: (() => Promise<void>) | null = null
+const transitionDescription = computed(() => transitionAction.value === 'release'
+  ? `Release ${transitionTarget.value?.subject ?? 'this identity'}? It may then be provisioned or assigned to another account. No roles or resources transfer.`
+  : transitionAction.value === 'revoke'
+    ? `Revoke ${transitionTarget.value?.subject ?? 'this identity'}? Its OpenLicensd sessions will be revoked; access at the identity provider is unchanged.`
+    : `Restore ${transitionTarget.value?.subject ?? 'this identity'} to its original account?`)
+const loadReservations = async () => {
+  try {
+    const result = await $fetch<{ items: Reservation[]; total: number }>('/api/v1/identities', { credentials: 'include', query: { page: reservationPage.value, page_size: 25 } })
+    reservations.value = result.items
+    reservationTotal.value = result.total
+    reservationError.value = ''
+  } catch (err) { reservationError.value = getApiErrorMessage(err, 'Could not load identity reservations.') }
+}
+const setReservationPage = (page: number) => { reservationPage.value = page; void loadReservations() }
+onMounted(loadReservations)
+const requireAdminReauthentication = async (action: () => Promise<void>) => {
+  try {
+    if (await verified('identity.admin')) { await action(); return }
+    pendingAdminAction = action
+    showReauthentication.value = true
+  } catch (err) { reservationError.value = getApiErrorMessage(err, 'Could not check authentication.') }
+}
+const continueAfterReauthentication = async () => { const action = pendingAdminAction; pendingAdminAction = null; if (action) await action() }
+const openTransition = (identity: { id: string; subject: string }, action: 'revoke' | 'restore' | 'release') => {
+  transitionTarget.value = identity
+  transitionAction.value = action
+  reservationError.value = ''
+  showTransition.value = true
+}
+const confirmTransition = async () => requireAdminReauthentication(performTransition)
+const performTransition = async () => {
+  if (!transitionTarget.value) return
+  transitioning.value = true
+  try {
+    await $fetch(`/api/v1/identities/${transitionTarget.value.id}/${transitionAction.value}`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-Token': getCsrfToken() ?? '' }, body: { confirm: true } })
+    showTransition.value = false
+    await loadReservations()
+    if (detailsUser.value) userIdentities.value[detailsUser.value.id] = (await listUserIdentities(detailsUser.value.id)).identities
+    toastSuccess('Identity updated')
+  } catch (err) { reservationError.value = getApiErrorMessage(err, 'Could not update identity.') }
+  finally { transitioning.value = false }
+}
+const confirmRevokeSessions = async () => requireAdminReauthentication(performRevokeSessions)
+const performRevokeSessions = async () => {
+  if (!detailsUser.value) return
+  transitioning.value = true
+  try {
+    await $fetch(`/api/v1/users/${detailsUser.value.id}/sessions/revoke`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-Token': getCsrfToken() ?? '' }, body: { confirm: true } })
+    showRevokeSessions.value = false
+    toastSuccess('Sessions revoked')
+    if (detailsUser.value.id === currentUser.value?.id) await navigateTo('/login')
+  } catch (err) { reservationError.value = getApiErrorMessage(err, 'Could not revoke sessions.') }
+  finally { transitioning.value = false }
+}
 let identityRequest = 0
 watch(items, async (users) => {
   const currentRequest = ++identityRequest
@@ -222,17 +316,19 @@ watch(items, async (users) => {
 }, { immediate: true })
 const authenticationMethods = (user: User) => {
   if (identityLoadErrors.value[user.id]) return 'Unavailable'
-  const methods = [...(user.has_password ? ['Local'] : []), ...(userIdentities.value[user.id] ?? []).map(identity => identity.provider_name)]
+  const methods = [...(user.has_password ? ['Local'] : []), ...(userIdentities.value[user.id] ?? []).filter(identity => identity.state === 'active').map(identity => identity.provider_name)]
   return methods.length ? methods.join(', ') : '—'
 }
 const openUnlink = (identity: UserIdentity) => { unlinkTarget.value = identity; unlinkError.value = ''; showUnlinkConfirm.value = true }
-const confirmUnlink = async () => {
+const confirmUnlink = async () => requireAdminReauthentication(performUnlink)
+const performUnlink = async () => {
   if (!detailsUser.value || !unlinkTarget.value) return
   unlinking.value = true
   try {
     await unlinkUserIdentity(detailsUser.value.id, unlinkTarget.value.id)
     userIdentities.value[detailsUser.value.id] = (await listUserIdentities(detailsUser.value.id)).identities
     showUnlinkConfirm.value = false
+    await loadReservations()
   } catch (err) { unlinkError.value = getApiErrorMessage(err, 'Could not remove identity.') }
   finally { unlinking.value = false }
 }

@@ -115,7 +115,7 @@ Do not commit version bumps to `main` after each publish.
 12. API response timestamps are RFC3339 strings at second precision (UTC); response DTOs format `time.Time` via `formatRFC3339` in `server/internal/api/time.go`
 13. UI sidebar (collapsible via `UDashboardSidebar`, state persisted in a cookie) shows deployed server version and OIDC profile photo from `GET /api/v1/auth/me` (`server_version`, `picture_url` fields)
 14. OIDC can use a legacy default provider or multiple named providers. Browser-bound encrypted login transactions are stored in PostgreSQL and consumed once; OIDC sessions record the provider alias and identity ID.
-15. Operators can run `openlicensd admin recover --email ADDRESS --password-stdin` to create an audited local recovery administrator without modifying existing users. Users manage external identities in Account security. Linking uses a recently authenticated session and a browser-bound OIDC flow followed by a same-origin confirmation; unlinking protects the last usable authentication method and revokes sessions made through that identity. Administrators can inspect and manage identities.
+15. Operators can run `openlicensd admin recover --email ADDRESS --password-stdin` to create an audited local recovery administrator without modifying existing users. Users manage external identities in Account security. Linking requires a scoped, one-use fresh authentication proof and a browser-bound OIDC flow with explicit same-origin confirmation; unlinking reserves the detached identity, protects the last usable authentication method and revokes identity sessions. Administrators can revoke, restore or release identities and revoke user sessions. Sessions have inactivity and absolute expirations.
 16. Provider-scoped OIDC role mappings consume validated `roles` or `groups` ID-token claims only when an account is created. Optional access policies are checked on each sign-in; missing, malformed, or overage claims cannot satisfy them.
 15. Health probes: `GET /healthz` is liveness (no dependency checks); `GET /readyz` is readiness (PostgreSQL ping, 2s timeout). Kubernetes and the Helm chart map liveness/readiness/startup to these paths.
 ```
@@ -139,7 +139,8 @@ Do not commit version bumps to `main` after each publish.
 | `OPENLICENSD_BOOTSTRAP_ADMIN_EMAIL` | — | Seed first admin when users table is empty |
 | `OPENLICENSD_BOOTSTRAP_ADMIN_NAME` | `Administrator` | Display name for bootstrap admin |
 | `OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH` | — | Bcrypt hash for bootstrap admin password |
-| `OPENLICENSD_SESSION_TTL_HOURS` | `24` | Session lifetime in hours |
+| `OPENLICENSD_SESSION_TTL_HOURS` | `24` | Session inactivity lifetime in hours |
+| `OPENLICENSD_SESSION_MAX_LIFETIME_HOURS` | `168` | Absolute session lifetime in hours |
 | `OPENLICENSD_REQUEST_TIMEOUT_SECONDS` | `30` | Per-request context deadline in seconds (`0` disables) |
 | `OPENLICENSD_REQUEST_BODY_MAX_BYTES` | `1048576` | Maximum HTTP request body size in bytes |
 | `OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES` | `60` | Interval for deleting expired/revoked sessions (`0` disables) |
@@ -162,6 +163,7 @@ Do not commit version bumps to `main` after each publish.
 | `OPENLICENSD_RATE_LIMIT_AUTHENTICATED_BURST` | `60` | Burst capacity for authenticated admin endpoints |
 | `OPENLICENSD_RATE_LIMIT_IDLE_MINUTES` | `10` | Minutes before unused rate limit buckets are evicted |
 | `OPENLICENSD_RATE_LIMIT_FAIL_OPEN` | `true` | When `OPENLICENSD_RATE_LIMIT_BACKEND=postgres`, allow requests if the bucket store errors (`true`, default) or deny with `429` (`false`) |
+| `OPENLICENSD_OIDC_REVOKE_SESSIONS_ON_PROVIDER_DISABLE` | `false` | Revoke OIDC sessions for no longer configured issuers |
 | `OPENLICENSD_OIDC_ENABLED` | `false` | Enable OIDC SSO |
 | `OPENLICENSD_OIDC_PROVIDERS` | — | Ordered named OIDC providers; provider-specific variables use an uppercase ID prefix |
 | `OPENLICENSD_OIDC_LEGACY_ISSUER` | — | One-time confirmed historical OIDC issuer for identity migration |

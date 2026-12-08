@@ -262,6 +262,7 @@ export interface UserIdentity {
   provider_type: string
   issuer: string
   subject: string
+  state: 'active' | 'detached' | 'revoked'
   tenant_id: string | null
   object_id: string | null
   created_at: string

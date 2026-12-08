@@ -32,6 +32,7 @@ type OIDCConfig struct {
 	RoleMapping                                            map[string]string
 	AccessAllowedValues                                    []string
 	AutoProvision, AutoLinkByEmail                         bool
+	RevokeSessionsOnProviderDisable                        bool
 	LegacyIssuer                                           string
 	Enabled                                                bool
 	IssuerURL                                              string
@@ -95,6 +96,7 @@ type Config struct {
 	RequestTimeoutSeconds         int
 	RequestBodyMaxBytes           int
 	SessionTTLHours               int
+	SessionMaxLifetimeHours       int
 	SessionCleanupIntervalMinutes int
 	AuditRetentionDays            int
 	AuditCleanupIntervalMinutes   int
@@ -123,6 +125,7 @@ func Load() (*Config, error) {
 		RequestTimeoutSeconds:         env.intEnv("OPENLICENSD_REQUEST_TIMEOUT_SECONDS", 30),
 		RequestBodyMaxBytes:           env.intEnv("OPENLICENSD_REQUEST_BODY_MAX_BYTES", 1048576),
 		SessionTTLHours:               env.intEnv("OPENLICENSD_SESSION_TTL_HOURS", 24),
+		SessionMaxLifetimeHours:       env.intEnv("OPENLICENSD_SESSION_MAX_LIFETIME_HOURS", 168),
 		SessionCleanupIntervalMinutes: env.intEnv("OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES", 60),
 		AuditRetentionDays:            env.intEnv("OPENLICENSD_AUDIT_RETENTION_DAYS", 0),
 		AuditCleanupIntervalMinutes:   env.intEnv("OPENLICENSD_AUDIT_CLEANUP_INTERVAL_MINUTES", 1440),
@@ -161,28 +164,29 @@ func Load() (*Config, error) {
 			Debug:              env.boolEnv("OPENLICENSD_HARBOR_DEBUG", false),
 		},
 		OIDC: OIDCConfig{
-			Enabled:             env.boolEnv("OPENLICENSD_OIDC_ENABLED", false),
-			ProviderType:        getEnv("OPENLICENSD_OIDC_PROVIDER_TYPE", "generic"),
-			IdentityPolicy:      getEnv("OPENLICENSD_OIDC_IDENTITY_POLICY", "verified_email"),
-			EmailAuthority:      os.Getenv("OPENLICENSD_OIDC_EMAIL_AUTHORITY"),
-			TenantID:            os.Getenv("OPENLICENSD_OIDC_TENANT_ID"),
-			AdminSubjects:       parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_SUBJECTS"), false),
-			AdminObjectIDs:      parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_OBJECT_IDS"), true),
-			AutoProvision:       env.boolEnv("OPENLICENSD_OIDC_AUTO_PROVISION", true),
-			AutoLinkByEmail:     env.boolEnv("OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL", false),
-			LegacyIssuer:        os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
-			IssuerURL:           os.Getenv("OPENLICENSD_OIDC_ISSUER_URL"),
-			ClientID:            os.Getenv("OPENLICENSD_OIDC_CLIENT_ID"),
-			ClientSecret:        os.Getenv("OPENLICENSD_OIDC_CLIENT_SECRET"),
-			RedirectURL:         os.Getenv("OPENLICENSD_OIDC_REDIRECT_URL"),
-			Scopes:              parseOIDCScopes(os.Getenv("OPENLICENSD_OIDC_SCOPES")),
-			DefaultRole:         getEnv("OPENLICENSD_OIDC_DEFAULT_ROLE", "viewer"),
-			ProviderName:        getEnv("OPENLICENSD_OIDC_PROVIDER_NAME", "SSO"),
-			AdminEmails:         parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS"), true),
-			RoleSync:            getEnv("OPENLICENSD_OIDC_ROLE_SYNC", "on_create"),
-			RoleMappingClaim:    os.Getenv("OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM"),
-			AccessPolicyClaim:   os.Getenv("OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM"),
-			AccessAllowedValues: parseCSV(os.Getenv("OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES")),
+			Enabled:                         env.boolEnv("OPENLICENSD_OIDC_ENABLED", false),
+			ProviderType:                    getEnv("OPENLICENSD_OIDC_PROVIDER_TYPE", "generic"),
+			IdentityPolicy:                  getEnv("OPENLICENSD_OIDC_IDENTITY_POLICY", "verified_email"),
+			EmailAuthority:                  os.Getenv("OPENLICENSD_OIDC_EMAIL_AUTHORITY"),
+			TenantID:                        os.Getenv("OPENLICENSD_OIDC_TENANT_ID"),
+			AdminSubjects:                   parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_SUBJECTS"), false),
+			AdminObjectIDs:                  parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_OBJECT_IDS"), true),
+			AutoProvision:                   env.boolEnv("OPENLICENSD_OIDC_AUTO_PROVISION", true),
+			AutoLinkByEmail:                 env.boolEnv("OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL", false),
+			RevokeSessionsOnProviderDisable: env.boolEnv("OPENLICENSD_OIDC_REVOKE_SESSIONS_ON_PROVIDER_DISABLE", false),
+			LegacyIssuer:                    os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
+			IssuerURL:                       os.Getenv("OPENLICENSD_OIDC_ISSUER_URL"),
+			ClientID:                        os.Getenv("OPENLICENSD_OIDC_CLIENT_ID"),
+			ClientSecret:                    os.Getenv("OPENLICENSD_OIDC_CLIENT_SECRET"),
+			RedirectURL:                     os.Getenv("OPENLICENSD_OIDC_REDIRECT_URL"),
+			Scopes:                          parseOIDCScopes(os.Getenv("OPENLICENSD_OIDC_SCOPES")),
+			DefaultRole:                     getEnv("OPENLICENSD_OIDC_DEFAULT_ROLE", "viewer"),
+			ProviderName:                    getEnv("OPENLICENSD_OIDC_PROVIDER_NAME", "SSO"),
+			AdminEmails:                     parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS"), true),
+			RoleSync:                        getEnv("OPENLICENSD_OIDC_ROLE_SYNC", "on_create"),
+			RoleMappingClaim:                os.Getenv("OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM"),
+			AccessPolicyClaim:               os.Getenv("OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM"),
+			AccessAllowedValues:             parseCSV(os.Getenv("OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES")),
 		},
 	}
 	var roleMappingErr error
@@ -210,6 +214,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.SessionTTLHours < 1 {
 		return nil, fmt.Errorf("OPENLICENSD_SESSION_TTL_HOURS must be at least 1")
+	}
+	if cfg.SessionMaxLifetimeHours < 1 || cfg.SessionMaxLifetimeHours > 87600 {
+		return nil, fmt.Errorf("OPENLICENSD_SESSION_MAX_LIFETIME_HOURS must be between 1 and 87600")
 	}
 	if cfg.SessionCleanupIntervalMinutes < 0 {
 		return nil, fmt.Errorf("OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES must be 0 or greater")

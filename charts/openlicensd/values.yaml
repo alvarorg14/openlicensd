@@ -133,6 +133,8 @@ config:
   addr: ":8080"
   # -- Session TTL in hours (maps to OPENLICENSD_SESSION_TTL_HOURS)
   sessionTTLHours: 24
+  # -- Absolute session lifetime in hours (maps to OPENLICENSD_SESSION_MAX_LIFETIME_HOURS)
+  sessionMaxLifetimeHours: 168
   # -- Per-request context deadline in seconds; 0 disables (maps to OPENLICENSD_REQUEST_TIMEOUT_SECONDS)
   requestTimeoutSeconds: 30
   # -- Maximum HTTP request body size in bytes (maps to OPENLICENSD_REQUEST_BODY_MAX_BYTES)
@@ -221,6 +223,9 @@ config:
     # -- Log Harbor API requests/responses (maps to OPENLICENSD_HARBOR_DEBUG)
     debug: false
   oidc:
+    sessionPolicy:
+      # -- Revoke OIDC sessions whose issuer is intentionally disabled
+      revokeOnProviderDisable: false
     # -- Named providers (map keyed by provider ID); empty uses legacy configuration
     providers: {}
     # -- Enable OIDC SSO (maps to OPENLICENSD_OIDC_ENABLED)
