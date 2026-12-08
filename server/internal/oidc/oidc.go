@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -36,6 +37,7 @@ type Claims struct {
 	Name, PreferredUsername, Picture string
 	TenantID, ObjectID, HostedDomain string
 	AuthorizationClaims              map[string]json.RawMessage
+	AuthTime                         *time.Time
 }
 
 type idTokenClaims struct {
@@ -48,6 +50,7 @@ type idTokenClaims struct {
 	ObjectID          string          `json:"oid"`
 	HostedDomain      string          `json:"hd"`
 	AuthorizedParty   string          `json:"azp"`
+	AuthTime          json.RawMessage `json:"auth_time"`
 }
 
 func New(ctx context.Context, cfg Config) (*Client, error) {
@@ -80,6 +83,17 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 func (c *Client) AuthCodeURL(state, nonce, verifier string) string {
 	return c.oauth2.AuthCodeURL(state,
 		oauth2.SetAuthURLParam("nonce", nonce),
+		oauth2.S256ChallengeOption(verifier),
+	)
+}
+
+// Reauthentication explicitly requests fresh IdP authentication; the signed
+// auth_time claim is independently checked by the callback.
+func (c *Client) ReauthenticationURL(state, nonce, verifier string) string {
+	return c.oauth2.AuthCodeURL(state,
+		oauth2.SetAuthURLParam("nonce", nonce),
+		oauth2.SetAuthURLParam("max_age", "0"),
+		oauth2.SetAuthURLParam("prompt", "login"),
 		oauth2.S256ChallengeOption(verifier),
 	)
 }
@@ -132,8 +146,24 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*C
 	if name == "" {
 		name = "SSO user"
 	}
-	return &Claims{ProviderID: "default", Issuer: idToken.Issuer, Subject: idToken.Subject, Email: email, EmailVerified: verified, Name: name, PreferredUsername: claims.PreferredUsername, Picture: sanitizePictureURL(claims.Picture), TenantID: claims.TenantID, ObjectID: claims.ObjectID, HostedDomain: claims.HostedDomain, AuthorizationClaims: authorizationClaims}, nil
+	return &Claims{ProviderID: "default", Issuer: idToken.Issuer, Subject: idToken.Subject, Email: email, EmailVerified: verified, Name: name, PreferredUsername: claims.PreferredUsername, Picture: sanitizePictureURL(claims.Picture), TenantID: claims.TenantID, ObjectID: claims.ObjectID, HostedDomain: claims.HostedDomain, AuthorizationClaims: authorizationClaims, AuthTime: parseAuthTime(claims.AuthTime)}, nil
 
+}
+
+func parseAuthTime(raw json.RawMessage) *time.Time {
+	if len(raw) == 0 || string(raw) == "null" || raw[0] == '"' {
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return nil
+	}
+	seconds, err := n.Float64()
+	if err != nil || seconds < 0 || seconds > 253402300799 {
+		return nil
+	}
+	stamp := time.Unix(int64(seconds), int64((seconds-float64(int64(seconds)))*1e9))
+	return &stamp
 }
 
 // AuthorizationValues accepts only complete string or string-array claims.

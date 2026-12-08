@@ -292,6 +292,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "sessionMaxLifetimeHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 87600
+        },
         "requestTimeoutSeconds": {
           "type": "integer",
           "minimum": 0
@@ -479,6 +484,10 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "sessionPolicy": {
+              "type": "object", "additionalProperties": false,
+              "properties": {"revokeOnProviderDisable": {"type": "boolean"}}
             },
             "providers": {
               "type": "object",

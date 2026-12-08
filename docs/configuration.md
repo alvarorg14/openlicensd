@@ -21,7 +21,8 @@ Unset or empty variables use the documented default. Boolean variables accept `t
 | `OPENLICENSD_BOOTSTRAP_ADMIN_EMAIL` | — | Yes on empty DB | Email for the first admin user |
 | `OPENLICENSD_BOOTSTRAP_ADMIN_NAME` | `Administrator` | No | Display name for bootstrap admin |
 | `OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH` | — | Yes on empty DB | Bcrypt hash for bootstrap admin password |
-| `OPENLICENSD_SESSION_TTL_HOURS` | `24` | No | Session lifetime in hours |
+| `OPENLICENSD_SESSION_TTL_HOURS` | `24` | No | Session inactivity lifetime in hours |
+| `OPENLICENSD_SESSION_MAX_LIFETIME_HOURS` | `168` | No | Absolute lifetime for newly created sessions in hours (1–87600) |
 | `OPENLICENSD_REQUEST_TIMEOUT_SECONDS` | `30` | No | Per-request context deadline in seconds; `0` disables |
 | `OPENLICENSD_REQUEST_BODY_MAX_BYTES` | `1048576` | No | Maximum HTTP request body size in bytes |
 | `OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES` | `60` | No | Interval for deleting expired/revoked sessions (`0` disables) |
@@ -102,6 +103,7 @@ With the default `memory` backend, limits are per process — effective throughp
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
+| `OPENLICENSD_OIDC_REVOKE_SESSIONS_ON_PROVIDER_DISABLE` | `false` | No | Revoke OIDC sessions for issuers no longer configured |
 | `OPENLICENSD_OIDC_ENABLED` | `false` | No | Enable OIDC SSO |
 | `OPENLICENSD_OIDC_PROVIDERS` | — | No | Comma-separated named provider IDs; cannot be combined with legacy provider settings |
 | `OPENLICENSD_OIDC_LEGACY_ISSUER` | — | No | One-time confirmed historical issuer for identity migration |
@@ -174,6 +176,8 @@ The defaults use a local PostgreSQL instance started by `make dev-db`.
 |------------|---------------------|
 | `config.addr` | `OPENLICENSD_ADDR` |
 | `config.sessionTTLHours` | `OPENLICENSD_SESSION_TTL_HOURS` |
+| `config.sessionMaxLifetimeHours` | `OPENLICENSD_SESSION_MAX_LIFETIME_HOURS` |
+| `config.oidc.sessionPolicy.revokeOnProviderDisable` | `OPENLICENSD_OIDC_REVOKE_SESSIONS_ON_PROVIDER_DISABLE` |
 | `config.requestTimeoutSeconds` | `OPENLICENSD_REQUEST_TIMEOUT_SECONDS` |
 | `config.requestBodyMaxBytes` | `OPENLICENSD_REQUEST_BODY_MAX_BYTES` |
 | `config.sessionCleanupIntervalMinutes` | `OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES` |

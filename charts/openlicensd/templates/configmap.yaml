@@ -7,6 +7,7 @@ metadata:
 data:
   OPENLICENSD_ADDR: {{ .Values.config.addr | quote }}
   OPENLICENSD_SESSION_TTL_HOURS: {{ include "openlicensd.envInt" .Values.config.sessionTTLHours }}
+  OPENLICENSD_SESSION_MAX_LIFETIME_HOURS: {{ include "openlicensd.envInt" .Values.config.sessionMaxLifetimeHours }}
   OPENLICENSD_REQUEST_TIMEOUT_SECONDS: {{ include "openlicensd.envInt" .Values.config.requestTimeoutSeconds }}
   OPENLICENSD_REQUEST_BODY_MAX_BYTES: {{ include "openlicensd.envInt" .Values.config.requestBodyMaxBytes }}
   OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES: {{ include "openlicensd.envInt" .Values.config.sessionCleanupIntervalMinutes }}
@@ -53,6 +54,7 @@ data:
   OPENLICENSD_HARBOR_DEBUG: {{ .Values.config.harbor.debug | quote }}
   {{- end }}
   OPENLICENSD_OIDC_ENABLED: {{ .Values.config.oidc.enabled | quote }}
+  OPENLICENSD_OIDC_REVOKE_SESSIONS_ON_PROVIDER_DISABLE: {{ .Values.config.oidc.sessionPolicy.revokeOnProviderDisable | quote }}
   OPENLICENSD_OIDC_LEGACY_ISSUER: {{ .Values.config.oidc.legacyIssuer | quote }}
   {{- if and .Values.config.oidc.enabled .Values.config.oidc.providers }}
   {{- if or .Values.config.oidc.issuerUrl .Values.config.oidc.clientId .Values.config.oidc.redirectUrl .Values.config.oidc.adminEmails .Values.config.oidc.adminSubjects .Values.config.oidc.adminObjectIds .Values.config.oidc.tenantId (ne .Values.config.oidc.providerType "generic") (ne .Values.config.oidc.identityPolicy "verified_email") .Values.config.oidc.emailAuthority (ne .Values.config.oidc.defaultRole "viewer") (ne .Values.config.oidc.providerName "SSO") (ne .Values.config.oidc.scopes "openid,profile,email") (not .Values.config.oidc.autoProvision) .Values.config.oidc.autoLinkByEmail .Values.config.oidc.roleMapping .Values.config.oidc.accessPolicy .Values.secret.data.oidcClientSecret }}

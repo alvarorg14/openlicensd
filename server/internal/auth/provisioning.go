@@ -19,6 +19,9 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 	}
 	var user *store.User
 	if identity != nil {
+		if identity.State != store.IdentityActive {
+			return nil, store.ErrIdentityInactive
+		}
 		user, err = st.GetUserByID(ctx, identity.UserID)
 		if err != nil {
 			return nil, err
@@ -69,7 +72,7 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 				if lookupErr != nil {
 					return nil, lookupErr
 				}
-				if identity == nil {
+				if identity == nil || identity.State != store.IdentityActive {
 					return nil, err
 				}
 				user, err = st.GetUserByID(ctx, identity.UserID)
@@ -82,25 +85,17 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 	if user == nil || user.DisabledAt != nil {
 		return nil, fmt.Errorf("user unavailable")
 	}
-	// Never overwrite an account email that may have been managed concurrently.
-	user, err = st.SyncOIDCProfile(ctx, user.ID, claims.Name, nonempty(claims.Picture))
-	if err != nil {
-		return nil, err
-	}
-	if user == nil || user.DisabledAt != nil {
-		return nil, fmt.Errorf("user unavailable")
-	}
 	identity, err = st.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
 	if err != nil {
 		return nil, err
 	}
-	if identity == nil {
-		return nil, fmt.Errorf("identity missing")
+	if identity == nil || identity.State != store.IdentityActive || identity.UserID != user.ID {
+		return nil, fmt.Errorf("identity missing or inactive")
 	}
-	if err = st.UpdateIdentityProfile(ctx, identity.ID, nonempty(claims.Email), claims.EmailVerified, nonempty(claims.PreferredUsername), nonempty(claims.TenantID), nonempty(claims.ObjectID)); err != nil {
-		return nil, err
-	}
-	if err = st.UpdateIdentityLastLogin(ctx, identity.ID); err != nil {
+	// Never overwrite an account email, and do not update a profile after the
+	// identity has been detached, revoked, or transferred.
+	user, err = st.SyncOIDCIdentityProfile(ctx, user.ID, identity.ID, claims.Name, nonempty(claims.Picture), nonempty(claims.Email), claims.EmailVerified, nonempty(claims.PreferredUsername), nonempty(claims.TenantID), nonempty(claims.ObjectID))
+	if err != nil {
 		return nil, err
 	}
 	return user, nil

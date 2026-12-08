@@ -136,6 +136,7 @@ This chart may be installed as a Helm dependency. Parent charts often set shared
 | config.oidc.roleMapping | object | `{}` | Trusted claim and value-to-role mapping |
 | config.oidc.roleSync | string | `"on_create"` | Assign mapped roles only on account creation |
 | config.oidc.scopes | string | `"openid,profile,email"` | Comma-separated scopes (maps to OPENLICENSD_OIDC_SCOPES) |
+| config.oidc.sessionPolicy.revokeOnProviderDisable | bool | `false` | Revoke OIDC sessions whose issuer is intentionally disabled |
 | config.oidc.tenantId | string | `""` | Tenant UUID for Entra |
 | config.rateLimit.authenticatedBurst | int | `60` | Burst capacity for authenticated admin endpoints (maps to OPENLICENSD_RATE_LIMIT_AUTHENTICATED_BURST) |
 | config.rateLimit.authenticatedPerMinute | int | `300` | Sustained request rate for authenticated admin endpoints (maps to OPENLICENSD_RATE_LIMIT_AUTHENTICATED_PER_MINUTE) |
@@ -150,6 +151,7 @@ This chart may be installed as a Helm dependency. Parent charts often set shared
 | config.requestBodyMaxBytes | int | `1048576` | Maximum HTTP request body size in bytes (maps to OPENLICENSD_REQUEST_BODY_MAX_BYTES) |
 | config.requestTimeoutSeconds | int | `30` | Per-request context deadline in seconds; 0 disables (maps to OPENLICENSD_REQUEST_TIMEOUT_SECONDS) |
 | config.sessionCleanupIntervalMinutes | int | `60` | Interval in minutes for deleting expired/revoked sessions; 0 disables (maps to OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES) |
+| config.sessionMaxLifetimeHours | int | `168` | Absolute session lifetime in hours (maps to OPENLICENSD_SESSION_MAX_LIFETIME_HOURS) |
 | config.sessionTTLHours | int | `24` | Session TTL in hours (maps to OPENLICENSD_SESSION_TTL_HOURS) |
 | config.trustedProxies | string | `""` | Comma-separated trusted proxy IPs or CIDRs (maps to OPENLICENSD_TRUSTED_PROXIES) |
 | extraArgs | list | `[]` | Extra command-line arguments passed to OpenLicensd |

@@ -15,13 +15,6 @@ import (
 var ErrRecentAuthenticationRequired = errors.New("recent authentication required")
 var ErrLastAuthenticationMethod = errors.New("cannot remove the last usable authentication method")
 
-// RecentSession verifies the session is active, belongs to the user, and was created within five minutes.
-func (s *Store) RecentSession(ctx context.Context, userID, sessionID uuid.UUID) (bool, error) {
-	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW() AND s.created_at>NOW()-interval '5 minutes' AND u.disabled_at IS NULL)`, sessionID, userID).Scan(&ok)
-	return ok, err
-}
-
 // LinkVerifiedIdentity links an externally verified identity to the initiating recent session atomically.
 func (s *Store) LinkVerifiedIdentity(ctx context.Context, userID, sessionID uuid.UUID, identity UserIdentity) (*UserIdentity, error) {
 	tx, err := s.pool.Begin(ctx)
@@ -29,21 +22,25 @@ func (s *Store) LinkVerifiedIdentity(ctx context.Context, userID, sessionID uuid
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
 	user, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1 FOR UPDATE`, userID))
 	if err != nil {
 		return nil, err
 	}
-	var lockedSession uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>NOW() AND created_at>NOW()-interval '5 minutes' FOR UPDATE`, sessionID, userID).Scan(&lockedSession)
-	if errors.Is(err, pgx.ErrNoRows) || user.DisabledAt != nil {
+	if user.DisabledAt != nil {
 		return nil, ErrRecentAuthenticationRequired
 	}
-	if err != nil {
+	if err = consumeReauthenticationTx(ctx, tx, userID, sessionID, ReauthIdentityLink); err != nil {
 		return nil, err
 	}
-	linked, err := scanIdentity(tx.QueryRow(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id,last_login_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) RETURNING `+identityColumns, userID, identity.ProviderID, identity.Issuer, identity.Subject, identity.Email, identity.EmailVerified, identity.PreferredUsername, identity.TenantID, identity.ObjectID))
+	linked, err := scanIdentity(tx.QueryRow(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id,last_login_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) ON CONFLICT (issuer,subject) DO UPDATE SET state='active',provider_id=EXCLUDED.provider_id,email=EXCLUDED.email,email_verified=EXCLUDED.email_verified,preferred_username=EXCLUDED.preferred_username,tenant_id=EXCLUDED.tenant_id,object_id=EXCLUDED.object_id,last_login_at=NOW(),updated_at=NOW() WHERE user_identities.user_id=EXCLUDED.user_id AND user_identities.state='detached' RETURNING `+identityColumns, userID, identity.ProviderID, identity.Issuer, identity.Subject, identity.Email, identity.EmailVerified, identity.PreferredUsername, identity.TenantID, identity.ObjectID))
 	if err != nil {
 		return nil, mapInsertError(err)
+	}
+	if linked == nil {
+		return nil, ErrConflict
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO audit_events (action,resource_type,resource_id,actor_user_id,actor_name,actor_role,auth_method,request_method,request_path,response_status,metadata) VALUES ('identity.link','user_identity',$1,$2,$3,$4,'session','POST','/api/v1/auth/identities/confirm',201,jsonb_build_object('provider_id',$5::text,'target_user_id',$2::uuid::text))`, linked.ID, user.ID, user.Name, user.Role, identity.ProviderID)
 	if err != nil {
@@ -73,12 +70,10 @@ func (s *Store) UnlinkIdentity(ctx context.Context, userID, identityID uuid.UUID
 		return err
 	}
 	if sessionID != nil {
-		var lockedSession uuid.UUID
-		err = tx.QueryRow(ctx, `SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>NOW() AND created_at>NOW()-interval '5 minutes' FOR UPDATE`, *sessionID, userID).Scan(&lockedSession)
-		if errors.Is(err, pgx.ErrNoRows) || user.DisabledAt != nil {
+		if user.DisabledAt != nil {
 			return ErrRecentAuthenticationRequired
 		}
-		if err != nil {
+		if err = consumeReauthenticationTx(ctx, tx, userID, *sessionID, ReauthIdentityUnlink); err != nil {
 			return err
 		}
 	}
@@ -90,7 +85,7 @@ func (s *Store) UnlinkIdentity(ctx context.Context, userID, identityID uuid.UUID
 		var name string
 		var role Role
 		var sid uuid.UUID
-		err = tx.QueryRow(ctx, `SELECT u.name,u.role,s.id FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=$1 AND u.disabled_at IS NULL AND u.role='admin' AND s.id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW() FOR SHARE OF u,s`, actor.ID, actorSessionID).Scan(&name, &role, &sid)
+		err = tx.QueryRow(ctx, `SELECT u.name,u.role,s.id FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=$1 AND u.disabled_at IS NULL AND u.role='admin' AND s.id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW() AND s.absolute_expires_at>NOW() FOR SHARE OF u`, actor.ID, actorSessionID).Scan(&name, &role, &sid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrRecentAuthenticationRequired
 		}
@@ -99,16 +94,19 @@ func (s *Store) UnlinkIdentity(ctx context.Context, userID, identityID uuid.UUID
 		}
 		actor.Name = name
 		actor.Role = role
+		if err = consumeReauthenticationTx(ctx, tx, actor.ID, actorSessionID, ReauthIdentityAdmin); err != nil {
+			return err
+		}
 	}
 	identity, err := scanIdentity(tx.QueryRow(ctx, `SELECT `+identityColumns+` FROM user_identities WHERE id=$1 AND user_id=$2 FOR UPDATE`, identityID, userID))
 	if err != nil {
 		return err
 	}
-	if identity == nil {
+	if identity == nil || identity.State != IdentityActive {
 		return pgx.ErrNoRows
 	}
 	var others int
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM user_identities WHERE user_id=$1 AND id<>$2 AND issuer=ANY($3::text[])`, userID, identityID, enabledIssuers).Scan(&others); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM user_identities WHERE user_id=$1 AND id<>$2 AND state='active' AND issuer=ANY($3::text[])`, userID, identityID, enabledIssuers).Scan(&others); err != nil {
 		return err
 	}
 	address, parseErr := mail.ParseAddress(user.Email)
@@ -127,7 +125,7 @@ func (s *Store) UnlinkIdentity(ctx context.Context, userID, identityID uuid.UUID
 	if _, err = tx.Exec(ctx, `UPDATE sessions SET revoked_at=NOW() WHERE user_identity_id=$1 AND revoked_at IS NULL`, identityID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM user_identities WHERE id=$1 AND user_id=$2`, identityID, userID); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE user_identities SET state='detached',email=NULL,email_verified=NULL,preferred_username=NULL,tenant_id=NULL,object_id=NULL,updated_at=NOW() WHERE id=$1 AND user_id=$2 AND state='active'`, identityID, userID); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO audit_events (action,resource_type,resource_id,actor_user_id,actor_name,actor_role,auth_method,request_method,request_path,response_status,metadata) VALUES ('identity.unlink','user_identity',$1,$2,$3,$4,$5,'DELETE','/api/v1/auth/identities',204,jsonb_build_object('provider_id',$6::text,'target_user_id',$7::uuid::text))`, identityID, actor.ID, actor.Name, actor.Role, "session", identity.ProviderID, userID)
@@ -144,6 +142,9 @@ func (s *Store) AdminProvisionIdentity(ctx context.Context, targetID, actorID, s
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
 	target, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1 FOR UPDATE`, targetID))
 	if err != nil {
 		return nil, err
@@ -151,11 +152,14 @@ func (s *Store) AdminProvisionIdentity(ctx context.Context, targetID, actorID, s
 	var actorName string
 	var actorRole Role
 	var sid uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT u.name,u.role,s.id FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=$1 AND u.disabled_at IS NULL AND u.role='admin' AND s.id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW() AND s.created_at>NOW()-interval '5 minutes' FOR UPDATE OF s FOR SHARE OF u`, actorID, sessionID).Scan(&actorName, &actorRole, &sid)
+	err = tx.QueryRow(ctx, `SELECT u.name,u.role,s.id FROM users u JOIN sessions s ON s.user_id=u.id WHERE u.id=$1 AND u.disabled_at IS NULL AND u.role='admin' AND s.id=$2 AND s.revoked_at IS NULL AND s.expires_at>NOW() AND s.absolute_expires_at>NOW() FOR SHARE OF u`, actorID, sessionID).Scan(&actorName, &actorRole, &sid)
 	if errors.Is(err, pgx.ErrNoRows) || target.DisabledAt != nil {
 		return nil, ErrRecentAuthenticationRequired
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err = consumeReauthenticationTx(ctx, tx, actorID, sessionID, ReauthIdentityAdmin); err != nil {
 		return nil, err
 	}
 	linked, err := scanIdentity(tx.QueryRow(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject) VALUES ($1,$2,$3,$4) RETURNING `+identityColumns, targetID, identity.ProviderID, identity.Issuer, identity.Subject))

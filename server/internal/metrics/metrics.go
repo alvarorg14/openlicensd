@@ -107,7 +107,7 @@ func (m *Metrics) RecordOIDCStart(provider, purpose string) {
 	if m == nil {
 		return
 	}
-	if purpose != "link" {
+	if purpose != "link" && purpose != "reauth" {
 		purpose = "login"
 	}
 	m.oidcStarts.WithLabelValues(provider, purpose).Inc()
@@ -118,7 +118,7 @@ func (m *Metrics) RecordOIDCCallback(provider, outcome string, duration time.Dur
 	if m == nil {
 		return
 	}
-	if outcome != "login" && outcome != "link" {
+	if outcome != "login" && outcome != "link" && outcome != "reauth" {
 		outcome = "failure"
 	}
 	m.oidcCallbacks.WithLabelValues(provider, outcome).Inc()

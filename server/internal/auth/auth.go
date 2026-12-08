@@ -15,6 +15,7 @@ import (
 
 	"github.com/alvarorg14/openlicensd/server/internal/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -71,18 +72,60 @@ func (p *Principal) ActingUserID() *uuid.UUID {
 }
 
 type Service struct {
-	store        *store.Store
-	sessionTTL   time.Duration
-	cookieSecure bool
-	logger       *slog.Logger
+	store              *store.Store
+	sessionTTL         time.Duration
+	sessionMaxLifetime time.Duration
+	cookieSecure       bool
+	logger             *slog.Logger
+	checkOIDCIssuers   bool
+	enabledOIDCIssuers map[string]bool
 }
 
-func NewService(st *store.Store, sessionTTL time.Duration, cookieSecure bool, logger *slog.Logger) *Service {
+// SetEnabledOIDCIssuers enforces the optional provider-disable policy for each
+// request. Issuers are immutable identity keys; aliases can change safely.
+func (s *Service) SetEnabledOIDCIssuers(issuers []string) {
+	s.checkOIDCIssuers = true
+	s.enabledOIDCIssuers = make(map[string]bool, len(issuers))
+	for _, issuer := range issuers {
+		s.enabledOIDCIssuers[issuer] = true
+	}
+}
+
+var ErrReauthenticationFailed = errors.New("reauthentication failed")
+
+// ReauthenticateLocal verifies a fresh password and binds one scoped proof to
+// the current user and session; no application session is created.
+func (s *Service) ReauthenticateLocal(ctx context.Context, userID, sessionID uuid.UUID, password, scope string) error {
+	if !store.ValidReauthenticationScope(scope) {
+		return ErrReauthenticationFailed
+	}
+	user, err := s.store.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if user == nil || user.DisabledAt != nil || user.PasswordHash == nil || (user.LockedUntil != nil && user.LockedUntil.After(time.Now())) {
+		return ErrReauthenticationFailed
+	}
+	if bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(password)) != nil {
+		if err := s.store.RecordFailedLogin(ctx, userID, maxFailedAttempts, lockoutDuration); err != nil {
+			return err
+		}
+		return ErrReauthenticationFailed
+	}
+	return s.store.GrantLocalReauthentication(ctx, userID, sessionID, scope, *user.PasswordHash)
+}
+
+func NewService(st *store.Store, sessionTTL time.Duration, cookieSecure bool, logger *slog.Logger, maxLifetime ...time.Duration) *Service {
+	maximum := 168 * time.Hour
+	if len(maxLifetime) > 0 && maxLifetime[0] > 0 {
+		maximum = maxLifetime[0]
+	}
 	return &Service{
-		store:        st,
-		sessionTTL:   sessionTTL,
-		cookieSecure: cookieSecure,
-		logger:       logger,
+		store:              st,
+		sessionTTL:         sessionTTL,
+		sessionMaxLifetime: maximum,
+		cookieSecure:       cookieSecure,
+		logger:             logger,
 	}
 }
 
@@ -184,6 +227,7 @@ type SessionTokens struct {
 	SessionToken string
 	CSRFToken    string
 	SessionID    uuid.UUID
+	MaxAge       int
 }
 
 func (s *Service) createSession(ctx context.Context, user *store.User, authProvider, userAgent, clientIP string) (*SessionTokens, error) {
@@ -212,9 +256,9 @@ func (s *Service) createSessionWithIdentity(ctx context.Context, user *store.Use
 
 	var sess *store.Session
 	if providerID != nil && identityID != nil {
-		sess, err = s.store.CreateOIDCSession(ctx, user.ID, tokenHash, *providerID, *identityID, ua, ip, expiresAt)
+		sess, err = s.store.CreateOIDCSession(ctx, user.ID, tokenHash, *providerID, *identityID, ua, ip, expiresAt, s.sessionMaxLifetime)
 	} else {
-		sess, err = s.store.CreateSession(ctx, user.ID, tokenHash, authProvider, ua, ip, expiresAt)
+		sess, err = s.store.CreateSession(ctx, user.ID, tokenHash, authProvider, ua, ip, expiresAt, s.sessionMaxLifetime)
 	}
 	if err != nil {
 		return nil, err
@@ -224,12 +268,13 @@ func (s *Service) createSessionWithIdentity(ctx context.Context, user *store.Use
 		SessionToken: sessionToken,
 		CSRFToken:    csrfToken,
 		SessionID:    sess.ID,
+		MaxAge:       cookieMaxAge(time.Until(sess.ExpiresAt)),
 	}, nil
 }
 
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		principal, err := s.authenticateRequest(r)
+		principal, err := s.authenticateRequest(w, r)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				writeGatewayTimeout(w)
@@ -248,11 +293,11 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Service) authenticateRequest(r *http.Request) (*Principal, error) {
+func (s *Service) authenticateRequest(w http.ResponseWriter, r *http.Request) (*Principal, error) {
 	if token, ok := bearerTokenFromHeader(r.Header.Get("Authorization")); ok {
 		return s.authenticateAPIToken(r, token)
 	}
-	return s.authenticateSession(r)
+	return s.authenticateSession(w, r)
 }
 
 func (s *Service) authenticateAPIToken(r *http.Request, rawToken string) (*Principal, error) {
@@ -286,7 +331,7 @@ func (s *Service) authenticateAPIToken(r *http.Request, rawToken string) (*Princ
 	}, nil
 }
 
-func (s *Service) authenticateSession(r *http.Request) (*Principal, error) {
+func (s *Service) authenticateSession(w http.ResponseWriter, r *http.Request) (*Principal, error) {
 	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil || cookie.Value == "" {
 		return nil, errInvalidSession
@@ -314,6 +359,20 @@ func (s *Service) authenticateSession(r *http.Request) (*Principal, error) {
 	if user == nil || user.DisabledAt != nil {
 		return nil, errInvalidSession
 	}
+	if s.checkOIDCIssuers && sess.AuthProvider == store.AuthProviderOIDC {
+		if sess.UserIdentityID == nil {
+			_ = s.store.RevokeSession(r.Context(), sess.ID)
+			return nil, errInvalidSession
+		}
+		identity, lookupErr := s.store.GetIdentityByID(r.Context(), *sess.UserIdentityID)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if identity == nil || identity.State != store.IdentityActive || identity.UserID != user.ID || !s.enabledOIDCIssuers[identity.Issuer] {
+			_ = s.store.RevokeSession(r.Context(), sess.ID)
+			return nil, errInvalidSession
+		}
+	}
 
 	if isUnsafeMethod(r.Method) {
 		csrfCookie, err := r.Cookie(CSRFCookieName)
@@ -329,10 +388,22 @@ func (s *Service) authenticateSession(r *http.Request) (*Principal, error) {
 	if time.Since(sess.LastSeenAt) >= sessionTouchMin {
 		newExpiry := time.Now().Add(s.sessionTTL)
 		if touchErr := s.store.TouchSession(r.Context(), sess.ID, newExpiry); touchErr != nil {
+			if errors.Is(touchErr, pgx.ErrNoRows) {
+				return nil, errInvalidSession
+			}
 			s.logger.Warn("touch session failed",
 				slog.String("session_id", sess.ID.String()),
 				slog.Any("err", touchErr),
 			)
+		} else {
+			if newExpiry.After(sess.AbsoluteExpiresAt) {
+				newExpiry = sess.AbsoluteExpiresAt
+			}
+			csrf := ""
+			if c, err := r.Cookie(CSRFCookieName); err == nil {
+				csrf = c.Value
+			}
+			s.setSessionCookies(w, cookie.Value, csrf, cookieMaxAge(time.Until(newExpiry)))
 		}
 	}
 
@@ -380,23 +451,42 @@ func (s *Service) Logout(ctx context.Context, sessionID uuid.UUID) error {
 }
 
 func (s *Service) SetSessionCookies(w http.ResponseWriter, tokens *SessionTokens) {
+	maxAge := tokens.MaxAge
+	if maxAge <= 0 {
+		maxAge = cookieMaxAge(min(s.sessionTTL, s.sessionMaxLifetime))
+	}
+	s.setSessionCookies(w, tokens.SessionToken, tokens.CSRFToken, maxAge)
+}
+
+func cookieMaxAge(duration time.Duration) int {
+	seconds := int(duration.Seconds())
+	if seconds < 1 {
+		return 1
+	}
+	return seconds
+}
+
+func (s *Service) setSessionCookies(w http.ResponseWriter, sessionToken, csrfToken string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
-		Value:    tokens.SessionToken,
+		Value:    sessionToken,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.cookieSecure,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(s.sessionTTL.Seconds()),
+		MaxAge:   maxAge,
 	})
+	if csrfToken == "" {
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     CSRFCookieName,
-		Value:    tokens.CSRFToken,
+		Value:    csrfToken,
 		Path:     "/",
 		HttpOnly: false,
 		Secure:   s.cookieSecure,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(s.sessionTTL.Seconds()),
+		MaxAge:   maxAge,
 	})
 }
 

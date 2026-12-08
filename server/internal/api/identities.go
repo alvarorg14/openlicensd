@@ -33,6 +33,7 @@ type identityResponse struct {
 	ProviderType string    `json:"provider_type"`
 	Issuer       string    `json:"issuer"`
 	Subject      string    `json:"subject"`
+	State        string    `json:"state"`
 	TenantID     *string   `json:"tenant_id"`
 	ObjectID     *string   `json:"object_id"`
 	CreatedAt    string    `json:"created_at"`
@@ -47,14 +48,14 @@ func (s *Server) identitiesForUser(r *http.Request, id uuid.UUID) ([]identityRes
 	}
 	result := make([]identityResponse, 0, len(identities))
 	for _, identity := range identities {
-		row := identityResponse{ID: identity.ID, ProviderID: identity.ProviderID, ProviderName: identity.ProviderID, ProviderType: "generic", Issuer: identity.Issuer, Subject: identity.Subject, TenantID: identity.TenantID, ObjectID: identity.ObjectID, CreatedAt: formatRFC3339(identity.CreatedAt), LastLoginAt: formatRFC3339Ptr(identity.LastLoginAt)}
+		row := identityResponse{ID: identity.ID, ProviderID: identity.ProviderID, ProviderName: identity.ProviderID, ProviderType: "generic", Issuer: identity.Issuer, Subject: identity.Subject, State: identity.State, TenantID: identity.TenantID, ObjectID: identity.ObjectID, CreatedAt: formatRFC3339(identity.CreatedAt), LastLoginAt: formatRFC3339Ptr(identity.LastLoginAt)}
 		for _, providerID := range s.oidcOrder {
 			p := s.oidcProviders[providerID]
 			if p.config.IssuerURL == identity.Issuer {
 				row.ProviderID = providerID
 				row.ProviderName = p.config.ProviderName
 				row.ProviderType = p.config.ProviderType
-				row.Available = true
+				row.Available = identity.State == store.IdentityActive
 				break
 			}
 		}
@@ -103,7 +104,7 @@ func (s *Server) handleStartIdentityLink(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusForbidden, "session authentication required")
 		return
 	}
-	recent, err := s.store.RecentSession(r.Context(), principal.UserID, principal.SessionID)
+	recent, err := s.store.RecentSession(r.Context(), principal.UserID, principal.SessionID, store.ReauthIdentityLink)
 	if err != nil {
 		writeInternalError(w, r, err, "failed to check session")
 		return
@@ -135,7 +136,7 @@ func (s *Server) completeOIDCLinkCallback(w http.ResponseWriter, r *http.Request
 		redirectOIDCFlowError(w, r, "link", "link_invalid")
 		return false
 	}
-	recent, err := s.store.RecentSession(r.Context(), userID, sessionID)
+	recent, err := s.store.RecentSession(r.Context(), userID, sessionID, store.ReauthIdentityLink)
 	if err != nil || !recent {
 		redirectOIDCFlowError(w, r, "link", "link_session_invalid")
 		return false
@@ -151,7 +152,7 @@ func (s *Server) completeOIDCLinkCallback(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	identity := &store.UserIdentity{ProviderID: p.config.ID, Issuer: claims.Issuer, Subject: claims.Subject, Email: optionalIdentityString(claims.Email), EmailVerified: claims.EmailVerified, PreferredUsername: optionalIdentityString(claims.PreferredUsername), TenantID: optionalIdentityString(claims.TenantID), ObjectID: optionalIdentityString(claims.ObjectID)}
-	payload, err := encryptOIDCFlow(key, state, oidcFlowPayload{Purpose: "link_confirm", UserID: flow.UserID, SessionID: flow.SessionID, Identity: identity})
+	payload, err := encryptOIDCFlow(key, state, oidcFlowPayload{Purpose: "link_confirm", UserID: flow.UserID, SessionID: flow.SessionID, Identity: identity, DisplayName: claims.Name, PolicyFingerprint: identityPolicyFingerprint(p.config)})
 	if err != nil {
 		writeInternalError(w, r, err, "failed to complete identity linking")
 		return false
@@ -210,7 +211,7 @@ func (s *Server) handleConfirmIdentityLink(w http.ResponseWriter, r *http.Reques
 	}
 	setIdentityLinkCookie(w, oidcLinkCookiePrefix+req.State, "", s.cfg.CookieSecure, -1)
 	flow, err := decryptOIDCFlow(cookie.Value, req.State, tx.Payload)
-	if err != nil || flow.Purpose != "link_confirm" || flow.Identity == nil || flow.UserID != principal.UserID.String() || flow.SessionID != principal.SessionID.String() || flow.Identity.Issuer != p.config.IssuerURL || flow.Identity.ProviderID != p.config.ID {
+	if err != nil || flow.Purpose != "link_confirm" || flow.Identity == nil || flow.UserID != principal.UserID.String() || flow.SessionID != principal.SessionID.String() || flow.Identity.Issuer != p.config.IssuerURL || flow.Identity.ProviderID != p.config.ID || flow.PolicyFingerprint != identityPolicyFingerprint(p.config) {
 		writeError(w, http.StatusBadRequest, "invalid link confirmation")
 		return
 	}
@@ -265,7 +266,7 @@ func (s *Server) unlinkIdentity(w http.ResponseWriter, r *http.Request, admin bo
 		issuers = append(issuers, s.oidcProviders[id].config.IssuerURL)
 	}
 	var sessionID *uuid.UUID
-	if !admin || target == principal.UserID {
+	if !admin {
 		sessionID = &principal.SessionID
 	}
 	err = s.store.UnlinkIdentity(r.Context(), target, identityID, issuers, s.cfg.LocalLoginEnabled, actor, principal.SessionID, sessionID)
@@ -320,5 +321,225 @@ func (s *Server) handleAdminProvisionIdentity(w http.ResponseWriter, r *http.Req
 		writeInternalError(w, r, err, "failed to provision identity")
 	default:
 		writeJSON(w, http.StatusCreated, map[string]string{"id": identity.ID.String()})
+	}
+}
+
+type pendingLinkRequest struct {
+	State    string `json:"state"`
+	Provider string `json:"provider"`
+}
+
+// loadPendingLink validates browser, provider, account and session binding without consuming the transaction.
+func (s *Server) loadPendingLink(r *http.Request, principal *auth.Principal, req pendingLinkRequest) (*oidcProvider, *oidcFlowPayload, string, error) {
+	provider := s.oidcProviders[req.Provider]
+	if provider == nil || !validOIDCState(req.State) {
+		return nil, nil, "", store.ErrConflict
+	}
+	cookie, err := r.Cookie(oidcLinkCookiePrefix + req.State)
+	if err != nil || cookie.Value == "" {
+		return nil, nil, "", store.ErrConflict
+	}
+	transaction, err := s.store.PeekOIDCLinkConfirmation(r.Context(), oidcStateHash(req.State), oidcStateHash(cookie.Value), provider.config.ID, provider.config.IssuerURL, provider.config.ClientID, provider.config.RedirectURL)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if transaction == nil {
+		return nil, nil, "", store.ErrConflict
+	}
+	flow, err := decryptOIDCFlow(cookie.Value, req.State, transaction.Payload)
+	if err != nil || flow.Purpose != "link_confirm" || flow.Identity == nil || flow.UserID != principal.UserID.String() || flow.SessionID != principal.SessionID.String() || flow.Identity.Issuer != provider.config.IssuerURL || flow.Identity.ProviderID != provider.config.ID || flow.PolicyFingerprint != identityPolicyFingerprint(provider.config) {
+		return nil, nil, "", store.ErrConflict
+	}
+	return provider, &flow, cookie.Value, nil
+}
+
+func (s *Server) handlePreviewIdentityLink(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || principal.AuthMethod != auth.AuthMethodSession {
+		writeError(w, http.StatusForbidden, "session authentication required")
+		return
+	}
+	var req pendingLinkRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeRequestBodyError(w, r, err)
+		return
+	}
+	provider, flow, _, err := s.loadPendingLink(r, principal, req)
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, http.StatusBadRequest, "invalid link confirmation")
+		return
+	}
+	if err != nil {
+		writeInternalError(w, r, err, "failed to inspect identity")
+		return
+	}
+	recent, err := s.store.RecentSession(r.Context(), principal.UserID, principal.SessionID, store.ReauthIdentityLink)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to check reauthentication")
+		return
+	}
+	if !recent {
+		writeError(w, http.StatusForbidden, "fresh authentication required")
+		return
+	}
+	existing, err := s.store.GetIdentityByIssuerAndSubject(r.Context(), flow.Identity.Issuer, flow.Identity.Subject)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to inspect identity")
+		return
+	}
+	if existing != nil && (existing.State != store.IdentityDetached || existing.UserID != principal.UserID) {
+		writeError(w, http.StatusConflict, "identity cannot be linked")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"provider_name": provider.config.ProviderName, "provider_type": provider.config.ProviderType, "name": flow.DisplayName, "email": flow.Identity.Email, "email_verified": flow.Identity.EmailVerified, "tenant_id": flow.Identity.TenantID})
+}
+
+func (s *Server) handleCancelIdentityLink(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || principal.AuthMethod != auth.AuthMethodSession {
+		writeError(w, http.StatusForbidden, "session authentication required")
+		return
+	}
+	var req pendingLinkRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeRequestBodyError(w, r, err)
+		return
+	}
+	provider, _, key, err := s.loadPendingLink(r, principal, req)
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, http.StatusBadRequest, "invalid link confirmation")
+		return
+	}
+	if err != nil {
+		writeInternalError(w, r, err, "failed to cancel identity link")
+		return
+	}
+	transaction, err := s.store.ConsumeOIDCLinkConfirmation(r.Context(), oidcStateHash(req.State), oidcStateHash(key), provider.config.ID, provider.config.IssuerURL, provider.config.ClientID, provider.config.RedirectURL)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to cancel identity link")
+		return
+	}
+	if transaction == nil {
+		writeError(w, http.StatusBadRequest, "invalid link confirmation")
+		return
+	}
+	setIdentityLinkCookie(w, oidcLinkCookiePrefix+req.State, "", s.cfg.CookieSecure, -1)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleIdentityReservations(w http.ResponseWriter, r *http.Request) {
+	params, err := parseListParams(r, map[string]string{"created_at": "created_at"})
+	if err != nil {
+		if !writeListParamError(w, err) {
+			writeError(w, http.StatusBadRequest, "invalid list parameters")
+		}
+		return
+	}
+	if params.Search != "" || params.Order != "desc" {
+		writeError(w, http.StatusBadRequest, "search and ascending order are not supported")
+		return
+	}
+	identities, total, err := s.store.ListIdentityReservations(r.Context(), params.Limit, params.Offset)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to list identity reservations")
+		return
+	}
+	type row struct {
+		ID         uuid.UUID  `json:"id"`
+		UserID     *uuid.UUID `json:"user_id"`
+		ProviderID string     `json:"provider_id"`
+		Issuer     string     `json:"issuer"`
+		Subject    string     `json:"subject"`
+		State      string     `json:"state"`
+	}
+	result := make([]row, 0, len(identities))
+	for _, identity := range identities {
+		var owner *uuid.UUID
+		if identity.UserID != uuid.Nil {
+			id := identity.UserID
+			owner = &id
+		}
+		result = append(result, row{identity.ID, owner, identity.ProviderID, identity.Issuer, identity.Subject, identity.State})
+	}
+	writeJSON(w, http.StatusOK, newPageResponse(result, params.Page, params.PageSize, total))
+}
+
+func (s *Server) handleAdminIdentityTransition(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || principal.AuthMethod != auth.AuthMethodSession {
+		writeError(w, http.StatusForbidden, "administrator session required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "identity_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid identity id")
+		return
+	}
+	action := chi.URLParam(r, "action")
+	if action != "revoke" && action != "restore" && action != "release" {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err = json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeRequestBodyError(w, r, err)
+		return
+	}
+	if !req.Confirm {
+		writeError(w, http.StatusBadRequest, "explicit confirmation is required")
+		return
+	}
+	err = s.store.AdminIdentityTransition(r.Context(), id, principal.UserID, principal.SessionID, action, s.authAvailability())
+	switch {
+	case errors.Is(err, store.ErrRecentAuthenticationRequired):
+		writeError(w, http.StatusForbidden, "fresh administrator authentication required")
+	case errors.Is(err, store.ErrLastAdmin):
+		writeError(w, http.StatusConflict, "cannot remove the last usable administrator method")
+	case errors.Is(err, store.ErrInvalidIdentityTransition):
+		writeError(w, http.StatusConflict, "identity lifecycle transition is not allowed")
+	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, http.StatusNotFound, "identity not found")
+	case err != nil:
+		writeInternalError(w, r, err, "identity lifecycle operation failed")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) handleAdminRevokeUserSessions(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || principal.AuthMethod != auth.AuthMethodSession {
+		writeError(w, http.StatusForbidden, "administrator session required")
+		return
+	}
+	target, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err = json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeRequestBodyError(w, r, err)
+		return
+	}
+	if !req.Confirm {
+		writeError(w, http.StatusBadRequest, "explicit confirmation is required")
+		return
+	}
+	_, err = s.store.AdminRevokeUserSessions(r.Context(), target, principal.UserID, principal.SessionID)
+	switch {
+	case errors.Is(err, store.ErrRecentAuthenticationRequired):
+		writeError(w, http.StatusForbidden, "fresh administrator authentication required")
+	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, http.StatusNotFound, "user not found")
+	case err != nil:
+		writeInternalError(w, r, err, "failed to revoke sessions")
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
 }

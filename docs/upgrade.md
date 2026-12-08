@@ -6,6 +6,12 @@ This runbook covers upgrade steps for Helm, Docker Compose, single-container, an
 
 > **Warning:** OpenLicensd does not publish an upgrade SLA. The guidance below helps operators plan upgrades; it is not a product guarantee.
 
+## Identity lifecycle and session security
+
+Before upgrading, back up PostgreSQL and verify a recovery administrator can sign in. Migration 021 revokes historical OIDC sessions that cannot be attributed to an identity; affected users must sign in again. Older releases labeled some password sessions with the user’s OIDC provider, so those sessions may also be revoked conservatively. Migration 022 sets a seven-day absolute expiry based on creation time for existing sessions and clamps their inactivity expiry, so older sessions may expire immediately. New sessions use the configured absolute limit. Identity records already deleted before this upgrade cannot be reconstructed automatically.
+
+Avoid running old and new binaries concurrently during migration: older versions do not enforce identity reservations or the new session guarantees. Test rollback using a backup; restoring it loses subsequent changes. See [OIDC SSO](oidc-sso.md) for identity release, fresh authentication, provider disablement and coordinated rollout guidance.
+
 ## What this covers
 
 | Deployment | Upgrade method |

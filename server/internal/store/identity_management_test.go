@@ -27,6 +27,9 @@ func TestUnlinkProtectsUsableMethodsAndRevokesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = st.GrantOIDCReauthentication(ctx, user.ID, session.ID, identity.ID, store.ReauthIdentityUnlink, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	err = st.UnlinkIdentity(ctx, user.ID, identity.ID, []string{"https://one.example"}, false, user, session.ID, &session.ID)
 	if !errors.Is(err, store.ErrLastAuthenticationMethod) {
 		t.Fatalf("last method: %v", err)
@@ -69,8 +72,11 @@ func TestConcurrentUnlinksCannotRemoveAllMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := st.CreateSession(ctx, user.ID, "parallel-session-"+suffix, store.AuthProviderOIDC, nil, nil, time.Now().Add(time.Hour))
+	session, err := st.CreateOIDCSession(ctx, user.ID, "parallel-session-"+suffix, "one", one.ID, nil, nil, time.Now().Add(time.Hour))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.GrantOIDCReauthentication(ctx, user.ID, session.ID, one.ID, store.ReauthIdentityUnlink, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -89,7 +95,7 @@ func TestConcurrentUnlinksCannotRemoveAllMethods(t *testing.T) {
 		switch {
 		case err == nil:
 			success++
-		case errors.Is(err, store.ErrLastAuthenticationMethod):
+		case errors.Is(err, store.ErrLastAuthenticationMethod), errors.Is(err, store.ErrRecentAuthenticationRequired):
 			blocked++
 		default:
 			t.Fatalf("unlink: %v", err)

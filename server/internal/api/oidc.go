@@ -24,6 +24,7 @@ import (
 	appoidc "github.com/alvarorg14/openlicensd/server/internal/oidc"
 	"github.com/alvarorg14/openlicensd/server/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 const oidcFlowMaxAge = 10 * time.Minute
@@ -34,8 +35,21 @@ type oidcProvider struct {
 	client *appoidc.Client
 }
 type oidcFlowPayload struct {
-	Nonce, Verifier, ReturnTo, Purpose, UserID, SessionID string
-	Identity                                              *store.UserIdentity
+	Nonce, Verifier, ReturnTo, Purpose, UserID, SessionID, Scope string
+	DisplayName                                                  string
+	PolicyFingerprint                                            string
+	Identity                                                     *store.UserIdentity
+	StartedAt                                                    time.Time
+}
+
+func identityPolicyFingerprint(cfg config.OIDCConfig) string {
+	policy := struct {
+		Type, IdentityPolicy, EmailAuthority, TenantID, AccessClaim string
+		Allowed                                                     []string
+	}{cfg.ProviderType, cfg.IdentityPolicy, cfg.EmailAuthority, cfg.TenantID, cfg.AccessPolicyClaim, cfg.AccessAllowedValues}
+	encoded, _ := json.Marshal(policy) // Only strings and string slices are encoded.
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Server) providerForRequest(r *http.Request) *oidcProvider {
@@ -76,6 +90,9 @@ func (s *Server) startOIDCFlow(w http.ResponseWriter, r *http.Request, p *oidcPr
 	if err != nil {
 		return "", err
 	}
+	if flow.Purpose == "reauth" {
+		flow.StartedAt = time.Now()
+	}
 	payload, err := encryptOIDCFlow(key, state, flow)
 	if err != nil {
 		return "", err
@@ -89,6 +106,9 @@ func (s *Server) startOIDCFlow(w http.ResponseWriter, r *http.Request, p *oidcPr
 	}
 	s.metrics.RecordOIDCStart(p.config.ID, flow.Purpose)
 	setOIDCFlowCookie(w, oidcCookiePrefix+state, key, s.cfg.CookieSecure, int(oidcFlowMaxAge.Seconds()))
+	if flow.Purpose == "reauth" {
+		return p.client.ReauthenticationURL(state, flow.Nonce, flow.Verifier), nil
+	}
 	return p.client.AuthCodeURL(state, flow.Nonce, flow.Verifier), nil
 }
 
@@ -131,7 +151,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if payload.Purpose == "" {
 		payload.Purpose = "login"
 	}
-	if payload.Purpose != tx.Purpose || (payload.Purpose != "login" && payload.Purpose != "link") {
+	if payload.Purpose != tx.Purpose || (payload.Purpose != "login" && payload.Purpose != "link" && payload.Purpose != "reauth") {
 		redirectSSOError(w, r, "transaction_invalid")
 		return
 	}
@@ -168,6 +188,35 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	claims.ProviderID = p.config.ID
 	if !auth.OIDCAccessAllowed(p.config, claims) {
 		redirectOIDCFlowError(w, r, payload.Purpose, "access_denied")
+		return
+	}
+	if payload.Purpose == "reauth" {
+		userID, userErr := uuid.Parse(payload.UserID)
+		sessionID, sessionErr := uuid.Parse(payload.SessionID)
+		now := time.Now()
+		if userErr != nil || sessionErr != nil || !store.ValidReauthenticationScope(payload.Scope) || payload.StartedAt.IsZero() || claims.AuthTime == nil || claims.AuthTime.After(now.Add(time.Minute)) || claims.AuthTime.Before(now.Add(-5*time.Minute)) || claims.AuthTime.Before(payload.StartedAt.Add(-time.Minute)) {
+			redirectOIDCFlowError(w, r, "reauth", "fresh_authentication_required")
+			return
+		}
+		identity, lookupErr := s.store.GetIdentityByIssuerAndSubject(r.Context(), claims.Issuer, claims.Subject)
+		if lookupErr != nil || identity == nil || identity.State != store.IdentityActive || identity.UserID != userID {
+			redirectOIDCFlowError(w, r, "reauth", "identity_mismatch")
+			return
+		}
+		if err = s.store.GrantOIDCReauthentication(r.Context(), userID, sessionID, identity.ID, payload.Scope, *claims.AuthTime); err != nil {
+			redirectOIDCFlowError(w, r, "reauth", "session_invalid")
+			return
+		}
+		outcome = "reauth"
+		target := sanitizeReturnTo(payload.ReturnTo)
+		if target == "" {
+			target = "/account"
+		}
+		parsed, _ := url.Parse(target)
+		query := parsed.Query()
+		query.Set("reauth", "success")
+		parsed.RawQuery = query.Encode()
+		http.Redirect(w, r, parsed.String(), http.StatusFound)
 		return
 	}
 	if payload.Purpose == "link" {
@@ -278,6 +327,11 @@ func sanitizeReturnTo(value string) string {
 	return value
 }
 func redirectOIDCFlowError(w http.ResponseWriter, r *http.Request, purpose, reason string) {
+	if purpose == "reauth" {
+		logging.FromContext(r.Context()).Warn("oidc reauthentication failed", slog.String("reason", reason))
+		http.Redirect(w, r, "/account?error=reauth_failed", http.StatusFound)
+		return
+	}
 	if purpose == "link" {
 		logging.FromContext(r.Context()).Warn("oidc link callback failed", slog.String("reason", reason))
 		http.Redirect(w, r, "/account?error=link_failed", http.StatusFound)

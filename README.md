@@ -207,7 +207,8 @@ result, _ := client.Validate(ctx, licenseKey)
 | `OPENLICENSD_DATABASE_STATEMENT_TIMEOUT_SECONDS` | `0` | PostgreSQL statement timeout in seconds (`0` = server default) |
 | `OPENLICENSD_BOOTSTRAP_ADMIN_EMAIL` | — | Email for first admin (required on empty database) |
 | `OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH` | — | Bcrypt hash for bootstrap admin password |
-| `OPENLICENSD_SESSION_TTL_HOURS` | `24` | Session lifetime in hours |
+| `OPENLICENSD_SESSION_TTL_HOURS` | `24` | Session inactivity lifetime in hours |
+| `OPENLICENSD_SESSION_MAX_LIFETIME_HOURS` | `168` | Absolute session lifetime in hours |
 | `OPENLICENSD_REQUEST_TIMEOUT_SECONDS` | `30` | Per-request context deadline in seconds (`0` disables) |
 | `OPENLICENSD_REQUEST_BODY_MAX_BYTES` | `1048576` | Maximum HTTP request body size in bytes |
 | `OPENLICENSD_SESSION_CLEANUP_INTERVAL_MINUTES` | `60` | Interval for deleting expired/revoked sessions (`0` disables) |
@@ -273,6 +274,8 @@ See [docs/harbor-registry-credentials.md](docs/harbor-registry-credentials.md) f
 ## 🔐 OIDC SSO
 
 Configure multiple simultaneous OIDC providers using `OPENLICENSD_OIDC_PROVIDERS`; see the [OIDC SSO guide](docs/oidc-sso.md#multiple-providers) for provider-specific settings and Helm examples.
+
+Account security operations require fresh authentication. Unlinked identities remain reserved, and administrators can revoke, restore, or explicitly release them. Existing unattributed OIDC sessions are revoked on upgrade; see the [upgrade guide](docs/upgrade.md#identity-lifecycle-and-session-security) before deploying.
 
 Optional provider-scoped role mappings assign a role from trusted `roles` or `groups` ID-token claims when an account is created. An optional claim allowlist can restrict each subsequent sign-in. See [role mapping and access policy](docs/oidc-sso.md#role-mapping-and-access-policy).
 

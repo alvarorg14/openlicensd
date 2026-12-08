@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
 	"github.com/alvarorg14/openlicensd/server/internal/store"
@@ -148,7 +147,7 @@ func TestLegacyOIDCMigration(t *testing.T) {
 	if _, err = st.SetUserDisabled(ctx, disabled.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	session, err := st.CreateSession(ctx, user.ID, "legacy-session", store.AuthProviderOIDC, nil, nil, time.Now().Add(time.Hour))
+	_, err = conn.Exec(ctx, `INSERT INTO `+pgx.Identifier{schema, "sessions"}.Sanitize()+` (user_id, token_hash, auth_provider, expires_at, absolute_expires_at) VALUES ($1, 'legacy-session', 'oidc', NOW() + INTERVAL '1 hour', NOW() + INTERVAL '1 hour')`, user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,13 +171,16 @@ func TestLegacyOIDCMigration(t *testing.T) {
 	if _, err = conn.Exec(ctx, `ALTER TABLE `+pgx.Identifier{schema, "sessions"}.Sanitize()+` DROP CONSTRAINT sessions_user_identity_id_fkey`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = conn.Exec(ctx, `ALTER TABLE `+pgx.Identifier{schema, "sessions"}.Sanitize()+` DROP CONSTRAINT sessions_reauthentication_identity_id_fkey`); err != nil {
+		t.Fatal(err)
+	}
 	// Reapply the new schema migration after creating a legacy user, as on upgrade.
 	for _, table := range []string{"legacy_oidc_identities_pending", "legacy_oidc_migration", "user_identities"} {
 		if _, err = conn.Exec(ctx, `DROP TABLE `+pgx.Identifier{schema, table}.Sanitize()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err = conn.Exec(ctx, `DELETE FROM `+pgx.Identifier{schema, "schema_migrations"}.Sanitize()+` WHERE version='016_user_identities.sql'`); err != nil {
+	if _, err = conn.Exec(ctx, `DELETE FROM `+pgx.Identifier{schema, "schema_migrations"}.Sanitize()+` WHERE version IN ('016_user_identities.sql', '021_identity_lifecycle.sql')`); err != nil {
 		t.Fatal(err)
 	}
 	if err = st.Migrate(ctx); err != nil {
@@ -259,8 +261,8 @@ func TestLegacyOIDCMigration(t *testing.T) {
 			t.Fatalf("user %s: %+v %v", fixture.subject, saved, err)
 		}
 	}
-	if got, err := st.GetSessionByTokenHash(ctx, "legacy-session"); err != nil || got == nil || got.ID != session.ID || got.UserID != user.ID || got.UserIdentityID != nil {
-		t.Fatalf("historical session changed: %+v %v", got, err)
+	if got, err := st.GetSessionByTokenHash(ctx, "legacy-session"); err != nil || got != nil {
+		t.Fatalf("unattributed historical OIDC session was not revoked: %+v %v", got, err)
 	}
 	if got, err := st.GetAPITokenByHash(ctx, "legacy-token-hash"); err != nil || got == nil || got.ID != token.ID {
 		t.Fatalf("API token changed: %+v %v", got, err)
