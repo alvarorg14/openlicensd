@@ -54,6 +54,15 @@ func TestLegacyMigrationRecovery(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	warnIfAdminUnavailable(ctx, st, &config.Config{}, logger)
+	if !strings.Contains(logs.String(), "no potentially usable administrator authentication method") {
+		t.Fatalf("missing administrative recovery warning: %s", logs.String())
+	}
+	logs.Reset()
+	warnIfAdminUnavailable(ctx, st, &config.Config{LocalLoginEnabled: true}, logger)
+	if logs.Len() != 0 {
+		t.Fatalf("unexpected warning with local administrator: %s", logs.String())
+	}
 	cfg := &config.Config{LocalLoginEnabled: true, OIDC: config.OIDCConfig{Enabled: true}}
 	if err = configureLegacyOIDC(ctx, st, cfg, logger); err != nil || cfg.OIDC.Enabled {
 		t.Fatalf("local recovery: OIDC enabled=%v err=%v", cfg.OIDC.Enabled, err)

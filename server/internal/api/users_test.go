@@ -495,3 +495,20 @@ func TestEmailLessUserRequiresEmailForPassword(t *testing.T) {
 		t.Fatalf("password without email: %d %s", resp.Code, resp.Body.String())
 	}
 }
+
+func TestLastUsableAdminCannotBeDemotedWhenAnotherAdminHasNoLogin(t *testing.T) {
+	env := setupTestEnv(t)
+	admin := testEnvAdmin(t, env)
+	isolateSoleEnabledAdmin(t, env.Store, admin.ID)
+	ctx := context.Background()
+	other, err := env.Store.CreateUser(ctx, "unusable-admin-"+uuid.NewString()+"@example.com", "Unusable admin", nil, store.RoleAdmin, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Store.DeleteUser(ctx, other.ID) //nolint:errcheck
+	cookies := login(t, env.Handler, env.Email, env.Password)
+	response := doJSON(t, env.Handler, http.MethodPatch, "/api/v1/users/"+admin.ID.String(), map[string]any{"email": admin.Email, "name": admin.Name, "role": "viewer"}, cookies)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("sole usable admin demotion status=%d body=%s", response.Code, response.Body.String())
+	}
+}

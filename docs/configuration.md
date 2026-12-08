@@ -153,7 +153,7 @@ See [harbor-registry-credentials.md](harbor-registry-credentials.md) for Harbor 
 make hash-password PASSWORD=your-secure-password
 ```
 
-Set the output as `OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH`.
+Set the output as `OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH`. For SSO-only bootstrap, URL and scope validation, and offline administrator recovery, see [OIDC administrator bootstrap and recovery](oidc-sso.md#administrator-bootstrap-and-recovery).
 
 ### Local development
 

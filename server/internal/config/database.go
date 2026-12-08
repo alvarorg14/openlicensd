@@ -23,6 +23,19 @@ func loadDatabaseConfig(env *envReader) DatabaseConfig {
 	}
 }
 
+// LoadDatabase loads only database settings, including for offline recovery.
+func LoadDatabase() (DatabaseConfig, error) {
+	env := newEnvReader()
+	database := loadDatabaseConfig(env)
+	if err := env.Err(); err != nil {
+		return DatabaseConfig{}, err
+	}
+	if err := database.validate(); err != nil {
+		return DatabaseConfig{}, err
+	}
+	return database, nil
+}
+
 func (d DatabaseConfig) ConnectionString() string {
 	parts := []string{
 		"host=" + quoteConnValue(d.Host),

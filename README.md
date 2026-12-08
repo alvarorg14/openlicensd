@@ -143,7 +143,7 @@ Try the published image with Docker Compose (pin with `OPENLICENSD_IMAGE_TAG=X.Y
 make stack-up
 ```
 
-Open http://localhost:8080 and sign in with `admin@example.com` / `admin`.
+Open http://localhost:8080 and sign in with `admin@example.com` / `admin`. For SSO-only bootstrap and offline administrator recovery, see [OIDC administrator recovery](docs/oidc-sso.md#administrator-bootstrap-and-recovery).
 
 For Compose OIDC configuration and environment file precedence, see [deployment](docs/deployment.md#docker-compose-evaluation); historical OIDC upgrades require the [controlled-stop procedure](docs/upgrade.md#historical-oidc-identity-upgrade-migration-016).
 

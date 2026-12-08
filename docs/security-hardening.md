@@ -64,7 +64,7 @@ OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH='$2a$...'
 
 After first login, change the password through the admin UI or API. Bootstrap seeding is idempotent across concurrent replicas (PostgreSQL advisory lock).
 
-See [configuration.md](configuration.md) and [troubleshooting.md](troubleshooting.md#bootstrap-admin-failed).
+For an existing database with no usable administrator, use the [explicit offline recovery procedure](oidc-sso.md#administrator-bootstrap-and-recovery); ordinary startup never elevates existing users. See [configuration.md](configuration.md) and [troubleshooting.md](troubleshooting.md#bootstrap-admin-failed).
 
 ## OIDC single sign-on
 
@@ -75,9 +75,9 @@ See [configuration.md](configuration.md) and [troubleshooting.md](troubleshootin
 | Hardening step | Setting |
 |----------------|---------|
 | Exact redirect URI | `https://<host>/api/v1/auth/oidc/callback` must match `OPENLICENSD_OIDC_REDIRECT_URL` byte for byte |
-| Verified email | IdP must issue `email_verified: true` in the ID token before OpenLicensd links or creates users |
+| Verified email | Required by the generic and Google identity policies; Entra trusted-issuer mode permits an absent claim under its tenant-specific policy |
 | SSO-only | `OPENLICENSD_LOCAL_LOGIN_ENABLED=false` |
-| Initial admins via SSO | `OPENLICENSD_OIDC_ADMIN_EMAILS=admin@example.com` |
+| Initial admins via SSO | Configure immutable subject/Object ID selectors, a trusted role mapping, or an authoritative verified email selector as supported by the provider |
 | Client secret | Helm `secret.data.oidcClientSecret` or env var — not in ConfigMap |
 
 Roles are managed locally in OpenLicensd, not synced from group claims. Review the **Users** page after onboarding.

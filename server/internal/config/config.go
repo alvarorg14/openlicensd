@@ -166,8 +166,8 @@ func Load() (*Config, error) {
 			IdentityPolicy:      getEnv("OPENLICENSD_OIDC_IDENTITY_POLICY", "verified_email"),
 			EmailAuthority:      os.Getenv("OPENLICENSD_OIDC_EMAIL_AUTHORITY"),
 			TenantID:            os.Getenv("OPENLICENSD_OIDC_TENANT_ID"),
-			AdminSubjects:       parseCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_SUBJECTS")),
-			AdminObjectIDs:      parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_OBJECT_IDS")),
+			AdminSubjects:       parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_SUBJECTS"), false),
+			AdminObjectIDs:      parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_OBJECT_IDS"), true),
 			AutoProvision:       env.boolEnv("OPENLICENSD_OIDC_AUTO_PROVISION", true),
 			AutoLinkByEmail:     env.boolEnv("OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL", false),
 			LegacyIssuer:        os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
@@ -178,7 +178,7 @@ func Load() (*Config, error) {
 			Scopes:              parseOIDCScopes(os.Getenv("OPENLICENSD_OIDC_SCOPES")),
 			DefaultRole:         getEnv("OPENLICENSD_OIDC_DEFAULT_ROLE", "viewer"),
 			ProviderName:        getEnv("OPENLICENSD_OIDC_PROVIDER_NAME", "SSO"),
-			AdminEmails:         parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS")),
+			AdminEmails:         parseOIDCSelectors(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS"), true),
 			RoleSync:            getEnv("OPENLICENSD_OIDC_ROLE_SYNC", "on_create"),
 			RoleMappingClaim:    os.Getenv("OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM"),
 			AccessPolicyClaim:   os.Getenv("OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM"),
@@ -443,8 +443,17 @@ func (o OIDCConfig) validate() error {
 	if o.EmailAuthority == "google" && o.IssuerURL != "https://accounts.google.com" {
 		return fmt.Errorf("google email authority requires Google issuer")
 	}
+	if o.IssuerURL == "https://accounts.google.com" && o.EmailAuthority == "provider_verified" {
+		return fmt.Errorf("google issuer cannot use provider_verified email authority; use google authority")
+	}
 	if o.ProviderType == "google" && o.IssuerURL != "https://accounts.google.com" {
 		return fmt.Errorf("google provider requires Google issuer")
+	}
+	if o.ProviderType == "google" && (o.IdentityPolicy != "verified_email" || (o.EmailAuthority != "google" && o.EmailAuthority != "none")) {
+		return fmt.Errorf("google provider requires verified_email identity policy and google or none email authority")
+	}
+	if o.ProviderType != "entra" && isMicrosoftIssuer(o.IssuerURL) {
+		return fmt.Errorf("microsoft Entra issuer requires the entra provider type and tenant validation")
 	}
 	if o.ProviderType == "entra" {
 		tenant, err := uuid.Parse(o.TenantID)
@@ -464,6 +473,12 @@ func (o OIDCConfig) validate() error {
 	if o.AutoLinkByEmail && o.EmailAuthority == "none" {
 		return fmt.Errorf("automatic email linking requires email authority")
 	}
+	if len(o.AdminEmails) > 0 && o.EmailAuthority == "none" {
+		return fmt.Errorf("OIDC administrator email selectors require an authoritative email policy; configure email authority or use administrator subjects")
+	}
+	if err := o.validateSelectors(); err != nil {
+		return err
+	}
 	if o.IssuerURL == "" {
 		return fmt.Errorf("OPENLICENSD_OIDC_ISSUER_URL is required when OPENLICENSD_OIDC_ENABLED is true")
 	}
@@ -482,6 +497,9 @@ func (o OIDCConfig) validate() error {
 	if o.ProviderName == "" {
 		return fmt.Errorf("OPENLICENSD_OIDC_PROVIDER_NAME must not be empty")
 	}
+	if err := o.validateURLsAndScopes(); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -496,20 +514,24 @@ func isValidRole(role string) bool {
 }
 
 func parseOIDCScopes(value string) []string {
-	scopes := parseCSV(value)
-	if len(scopes) == 0 {
+	if value == "" {
 		return []string{"openid", "profile", "email"}
 	}
-	return scopes
+	return parseOIDCSelectors(value, false)
 }
 
-func parseLowerCSV(value string) []string {
-	parts := parseCSV(value)
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		out = append(out, strings.ToLower(part))
+func parseOIDCSelectors(value string, lower bool) []string {
+	if value == "" {
+		return nil
 	}
-	return out
+	parts := strings.Split(value, ",")
+	for i, part := range parts {
+		parts[i] = strings.TrimSpace(part)
+		if lower {
+			parts[i] = strings.ToLower(parts[i])
+		}
+	}
+	return parts
 }
 
 type envReader struct {

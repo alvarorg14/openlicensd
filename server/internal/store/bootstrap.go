@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // bootstrapLockID serializes concurrent BootstrapAdmin() callers (multi-replica startup).
@@ -25,11 +26,14 @@ func BootstrapAdmin(ctx context.Context, st *Store, cfg *config.Config) error {
 
 	if !cfg.LocalLoginEnabled {
 		for _, p := range cfg.OIDC.EffectiveProviders() {
-			if p.AutoProvision && p.ProviderType == "entra" && p.IdentityPolicy == "trusted_issuer" && (len(p.AdminSubjects) > 0 || len(p.AdminObjectIDs) > 0) {
+			if p.AutoProvision && p.HasAdminProvisioningSelector() {
 				slog.Default().Info("awaiting first OIDC administrator")
 				return nil
 			}
 		}
+	}
+	if !cfg.LocalLoginEnabled {
+		return fmt.Errorf("no users exist and no enabled OIDC provider can provision an administrator; enable local recovery or configure auto-provisioning with an explicit administrator selector")
 	}
 	if cfg.BootstrapAdmin.Email == "" || cfg.BootstrapAdmin.PasswordHash == "" {
 		return fmt.Errorf("no users exist: set OPENLICENSD_BOOTSTRAP_ADMIN_EMAIL and OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH to seed the first admin (generate hash with: make hash-password PASSWORD=yourpassword)")
@@ -39,6 +43,9 @@ func BootstrapAdmin(ctx context.Context, st *Store, cfg *config.Config) error {
 	parsed, parseErr := mail.ParseAddress(email)
 	if parseErr != nil || parsed.Name != "" || parsed.Address != email {
 		return fmt.Errorf("bootstrap administrator requires a valid email address")
+	}
+	if _, err := bcrypt.Cost([]byte(cfg.BootstrapAdmin.PasswordHash)); err != nil {
+		return fmt.Errorf("bootstrap administrator requires a valid bcrypt password hash")
 	}
 	conn, err := st.pool.Acquire(ctx)
 	if err != nil {

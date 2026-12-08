@@ -269,7 +269,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	user, err := s.store.UpdateUser(r.Context(), id, *req.Email, strings.TrimSpace(req.Name), role)
+	user, err := s.store.UpdateUser(r.Context(), id, *req.Email, strings.TrimSpace(req.Name), role, s.authAvailability())
 	if err != nil {
 		if errors.Is(err, store.ErrLastAdmin) {
 			writeError(w, http.StatusBadRequest, "cannot demote the last admin")
@@ -358,7 +358,7 @@ func (s *Server) handleDisableUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.store.SetUserDisabled(r.Context(), id, true)
+	user, err := s.store.SetUserDisabled(r.Context(), id, true, s.authAvailability())
 	if err != nil {
 		if errors.Is(err, store.ErrLastAdmin) {
 			writeError(w, http.StatusBadRequest, "cannot disable the last admin")
@@ -419,7 +419,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deleted, err := s.store.DeleteUser(r.Context(), id)
+	deleted, err := s.store.DeleteUser(r.Context(), id, s.authAvailability())
 	if err != nil {
 		if errors.Is(err, store.ErrLastAdmin) {
 			writeError(w, http.StatusBadRequest, "cannot delete the last admin")

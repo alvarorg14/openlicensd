@@ -482,7 +482,7 @@
             },
             "providers": {
               "type": "object",
-              "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,31}$"},
+              "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,31}$", "not": {"enum": ["default", "login", "callback", "provider"]}},
               "additionalProperties": {
                 "type": "object",
                 "additionalProperties": false,

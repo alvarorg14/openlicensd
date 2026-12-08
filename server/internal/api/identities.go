@@ -18,6 +18,14 @@ import (
 
 const oidcLinkCookiePrefix = "openlicensd_link_"
 
+func (s *Server) authAvailability() store.AuthAvailability {
+	availability := store.AuthAvailability{LocalEnabled: s.cfg.LocalLoginEnabled}
+	for _, id := range s.oidcOrder {
+		availability.Issuers = append(availability.Issuers, s.oidcProviders[id].config.IssuerURL)
+	}
+	return availability
+}
+
 type identityResponse struct {
 	ID           uuid.UUID `json:"id"`
 	ProviderID   string    `json:"provider_id"`
