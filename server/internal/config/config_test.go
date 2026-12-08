@@ -811,8 +811,8 @@ func TestNamedOIDCProviders(t *testing.T) {
 		t.Fatalf("provider authorization policies crossed: %+v", providers)
 	}
 	t.Setenv("OPENLICENSD_OIDC_ISSUER_URL", "https://legacy.example")
-	if _, err = config.Load(); err == nil {
-		t.Fatal("mixed configuration accepted")
+	if _, err = config.Load(); err == nil || !strings.Contains(err.Error(), "cannot be combined with legacy OIDC setting ISSUER_URL") {
+		t.Fatalf("mixed configuration error is not actionable: %v", err)
 	}
 	t.Setenv("OPENLICENSD_OIDC_ISSUER_URL", "")
 	t.Setenv("OPENLICENSD_OIDC_PROVIDERS", "first,first")

@@ -103,7 +103,7 @@ Pool gauges (`openlicensd_db_pool_*`) are exported per pod. When sizing Postgres
 
 **Do not put the database on liveness.** A transient Postgres outage should remove pods from the Service endpoints, not restart every replica. The Helm chart maps liveness to `/healthz` and readiness/startup to `/readyz`.
 
-During startup, `/readyz` returns `503` until migrations finish. Old pods continue serving until new pods pass readiness. See [upgrade.md](upgrade.md) for mixed-version rollout caveats.
+During startup, `/readyz` returns `503` until migrations finish. Old pods normally continue serving until new pods pass readiness. Historical OIDC identity migration requires stopping old authentication writers first, including workloads controlled by HPA or GitOps; use the controlled-stop procedure in the upgrade guide. See [upgrade.md](upgrade.md) for mixed-version rollout caveats.
 
 ## Prometheus metrics
 

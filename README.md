@@ -145,6 +145,8 @@ make stack-up
 
 Open http://localhost:8080 and sign in with `admin@example.com` / `admin`.
 
+For Compose OIDC configuration and environment file precedence, see [deployment](docs/deployment.md#docker-compose-evaluation); historical OIDC upgrades require the [controlled-stop procedure](docs/upgrade.md#historical-oidc-identity-upgrade-migration-016).
+
 For local development:
 
 ```bash

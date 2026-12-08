@@ -15,6 +15,13 @@ import (
 // ErrLegacyOIDCMigration indicates that historical OIDC identities require operator action.
 var ErrLegacyOIDCMigration = errors.New("legacy OIDC identities require migration: configure OPENLICENSD_OIDC_LEGACY_ISSUER with the confirmed historical issuer")
 
+// LegacyOIDCPendingCount reports how many historical identities still need backfill.
+func (s *Store) LegacyOIDCPendingCount(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM legacy_oidc_identities_pending`).Scan(&count)
+	return count, err
+}
+
 type UserIdentity struct {
 	ID, UserID                                   uuid.UUID
 	ProviderID, Issuer, Subject                  string
@@ -155,6 +162,13 @@ func (s *Store) MigrateLegacyOIDC(ctx context.Context, issuer string) (int64, er
 		_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject) SELECT p.user_id,'default',$1,p.subject FROM legacy_oidc_identities_pending p WHERE NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.issuer=$1 AND i.subject=p.subject AND i.user_id=p.user_id)`, issuer)
 		if err != nil {
 			return 0, fmt.Errorf("legacy OIDC migration backfill failed; administrator repair required")
+		}
+		var missing int64
+		if err = tx.QueryRow(ctx, `SELECT count(*) FROM legacy_oidc_identities_pending p WHERE NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.issuer=$1 AND i.subject=p.subject AND i.user_id=p.user_id)`, issuer).Scan(&missing); err != nil {
+			return 0, err
+		}
+		if missing != 0 {
+			return 0, fmt.Errorf("legacy OIDC migration: %d identities lack their expected owner; administrator repair required", missing)
 		}
 	}
 	if _, err = tx.Exec(ctx, `DELETE FROM legacy_oidc_identities_pending`); err != nil {

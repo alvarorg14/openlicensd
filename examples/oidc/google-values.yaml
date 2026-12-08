@@ -1,0 +1,24 @@
+# Replace every placeholder and inject real secrets through your secret manager.
+config:
+  database:
+    host: postgres.example.com
+    name: openlicensd
+    user: openlicensd
+    sslmode: require
+  bootstrapAdmin:
+    email: admin@example.com
+  oidc:
+    enabled: true
+    providers:
+      google:
+        name: Google
+        type: google
+        issuerUrl: https://accounts.google.com
+        clientId: replace-client-id
+        redirectUrl: https://licenses.example.com/api/v1/auth/oidc/google/callback
+secret:
+  data:
+    databasePassword: replace-database-password
+    bootstrapAdminPasswordHash: replace-with-bcrypt-hash
+    oidcClientSecrets:
+      google: replace-google-client-secret

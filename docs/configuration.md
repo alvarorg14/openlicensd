@@ -263,3 +263,5 @@ Set `secret.mode: existing` and `secret.existingSecret` to reference a pre-creat
 Set `secret.mode: externalSecrets` and configure `secret.externalSecrets.remoteRefs` to sync from an external secrets manager.
 
 `OPENLICENSD_OIDC_LEGACY_ISSUER` is an optional, one-time confirmed historical issuer for migrating existing OIDC identities. See [OIDC SSO](./oidc-sso.md#upgrading-existing-oidc-identities) before upgrading.
+
+For Compose authentication environment file precedence and named-provider settings, see [deployment](deployment.md#docker-compose-evaluation). For historical issuer and Secret migration, see the [upgrade runbook](upgrade.md#historical-oidc-identity-upgrade-migration-016).

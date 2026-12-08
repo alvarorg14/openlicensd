@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +17,79 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
+
+// TestLegacyReleasedSchema applies the unchanged v1.0.0 migrations, seeds an
+// old-format identity, and then opens the database with the current store.
+func TestLegacyReleasedSchema(t *testing.T) {
+	ctx := context.Background()
+	rawURL := config.TestDatabaseURL(t)
+	admin, err := pgx.Connect(ctx, rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx) //nolint:errcheck
+	schema := "oidcrelease_" + uuid.New().String()[:8]
+	if _, err = admin.Exec(ctx, `CREATE SCHEMA `+pgx.Identifier{schema}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Exec(ctx, `DROP SCHEMA `+pgx.Identifier{schema}.Sanitize()+` CASCADE`) //nolint:errcheck
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	conn, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx) //nolint:errcheck
+	if _, err = conn.Exec(ctx, `CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob("migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(files)
+	for _, file := range files {
+		name := filepath.Base(file)
+		if strings.Compare(name, "016_") >= 0 {
+			break
+		}
+		content, readErr := os.ReadFile(file)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if _, err = conn.Exec(ctx, string(content)); err != nil {
+			t.Fatalf("apply v1.0.0 migration %s: %v", name, err)
+		}
+		if _, err = conn.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := uuid.New()
+	if _, err = conn.Exec(ctx, `INSERT INTO users (id,email,name,role,auth_provider,external_id) VALUES ($1,'release@example.com','Release User','admin','oidc','release-subject')`, id); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if count, err := st.MigrateLegacyOIDC(ctx, "https://accounts.google.com"); err != nil || count != 1 {
+		t.Fatalf("backfill: count=%d err=%v", count, err)
+	}
+	identity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://accounts.google.com", "release-subject")
+	if err != nil || identity == nil || identity.UserID != id {
+		t.Fatalf("identity=%+v err=%v", identity, err)
+	}
+	user, err := st.GetUserByID(ctx, id)
+	if err != nil || user == nil || user.Role != store.RoleAdmin {
+		t.Fatalf("user=%+v err=%v", user, err)
+	}
+}
 
 // A private schema makes it possible to exercise the one-time schema snapshot.
 func TestLegacyOIDCMigration(t *testing.T) {
@@ -122,6 +199,27 @@ func TestLegacyOIDCMigration(t *testing.T) {
 		t.Fatal("expected ownership conflict")
 	}
 	if _, err = conn.Exec(ctx, `DELETE FROM `+pgx.Identifier{schema, "user_identities"}.Sanitize()+` WHERE id=$1`, conflict.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an unexpected database rule suppressing a backfill row. The
+	// completion marker and pending snapshot must survive the failed attempt.
+	fn := pgx.Identifier{schema, "suppress_identity"}.Sanitize()
+	table := pgx.Identifier{schema, "user_identities"}.Sanitize()
+	if _, err = conn.Exec(ctx, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(ctx, `CREATE TRIGGER suppress_identity BEFORE INSERT ON `+table+` FOR EACH ROW EXECUTE FUNCTION `+fn+`()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.MigrateLegacyOIDC(ctx, "https://issuer.example"); err == nil {
+		t.Fatal("expected incomplete backfill failure")
+	}
+	var completed bool
+	var pending int
+	if err = conn.QueryRow(ctx, `SELECT completed, (SELECT count(*) FROM `+pgx.Identifier{schema, "legacy_oidc_identities_pending"}.Sanitize()+`) FROM `+pgx.Identifier{schema, "legacy_oidc_migration"}.Sanitize()).Scan(&completed, &pending); err != nil || completed || pending != 3 {
+		t.Fatalf("failed backfill: completed=%v pending=%d err=%v", completed, pending, err)
+	}
+	if _, err = conn.Exec(ctx, `DROP TRIGGER suppress_identity ON `+table); err != nil {
 		t.Fatal(err)
 	}
 	const workers = 4
