@@ -62,6 +62,9 @@ func (s *Store) UnlinkIdentity(ctx context.Context, userID, identityID uuid.UUID
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return err
+	}
 	user, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1 FOR UPDATE`, userID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pgx.ErrNoRows
@@ -112,7 +115,11 @@ func (s *Store) UnlinkIdentity(ctx context.Context, userID, identityID uuid.UUID
 	localUsable := false
 	if localEnabled && user.PasswordHash != nil && parseErr == nil && address.Name == "" && strings.EqualFold(address.Address, user.Email) {
 		_, hashErr := bcrypt.Cost([]byte(*user.PasswordHash))
-		localUsable = hashErr == nil
+		if hashErr == nil {
+			if err = tx.QueryRow(ctx, `SELECT locked_until IS NULL OR locked_until <= NOW() FROM users WHERE id=$1`, userID).Scan(&localUsable); err != nil {
+				return err
+			}
+		}
 	}
 	if others == 0 && !localUsable {
 		return ErrLastAuthenticationMethod

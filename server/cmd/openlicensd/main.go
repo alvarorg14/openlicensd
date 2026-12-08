@@ -22,6 +22,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		os.Exit(recoveryMain(os.Args[1:]))
+	}
 	bootstrapLogger := logging.NewDefault()
 	slog.SetDefault(bootstrapLogger)
 
@@ -60,6 +63,7 @@ func main() {
 		logger.Error("authentication startup failed", slog.Any("err", err))
 		os.Exit(1)
 	}
+	warnIfAdminUnavailable(ctx, st, cfg, logger)
 
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
@@ -172,6 +176,39 @@ func main() {
 		}
 	}
 	logger.Info("shutdown complete")
+}
+
+// warnIfAdminUnavailable distinguishes potential access from IdP reachability
+// and from knowledge of a local password. It never blocks ordinary startup.
+func warnIfAdminUnavailable(ctx context.Context, st *store.Store, cfg *config.Config, logger *slog.Logger) {
+	count, err := st.CountUsers(ctx)
+	if err != nil {
+		logger.Warn("unable to assess administrative recovery", slog.Any("err", err))
+		return
+	}
+	if count == 0 {
+		return // A configured OIDC selector may provision the first administrator.
+	}
+	local := false
+	if cfg.LocalLoginEnabled {
+		local, err = st.HasUsableLocalAdminLogin(ctx)
+		if err != nil {
+			logger.Warn("unable to assess local administrative recovery", slog.Any("err", err))
+			return
+		}
+	}
+	issuers := make([]string, 0)
+	for _, provider := range cfg.OIDC.EffectiveProviders() {
+		issuers = append(issuers, provider.IssuerURL)
+	}
+	oidc, err := st.HasPotentialOIDCAdminLogin(ctx, issuers)
+	if err != nil {
+		logger.Warn("unable to assess OIDC administrative recovery", slog.Any("err", err))
+		return
+	}
+	if !local && !oidc {
+		logger.Warn("no potentially usable administrator authentication method found; use offline admin recovery if needed")
+	}
 }
 
 // configureLegacyOIDC preserves local recovery when historical backfill fails.

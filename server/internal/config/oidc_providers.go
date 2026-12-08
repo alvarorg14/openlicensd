@@ -3,13 +3,29 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
 )
 
 var providerIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// HasAdminProvisioningSelector identifies an explicit potential first-admin path.
+// The provider and its access policy must still admit a matching real identity.
+func (o OIDCConfig) HasAdminProvisioningSelector() bool {
+	if len(o.AdminSubjects) > 0 || len(o.AdminObjectIDs) > 0 || ((o.EmailAuthority == "google" || o.EmailAuthority == "provider_verified") && len(o.AdminEmails) > 0) {
+		return true
+	}
+	if o.RoleMappingClaim == "" {
+		return false
+	}
+	for _, role := range o.RoleMapping {
+		if role == "admin" {
+			return true
+		}
+	}
+	return false
+}
 
 // EffectiveProviders returns providers in configured order, retaining the legacy default.
 func (o OIDCConfig) EffectiveProviders() []OIDCConfig {
@@ -44,7 +60,7 @@ func (o *OIDCConfig) loadProviders(env *envReader) error {
 	seen := map[string]bool{}
 	for _, entry := range strings.Split(raw, ",") {
 		id := strings.TrimSpace(entry)
-		if !providerIDPattern.MatchString(id) || id == "default" || id == "login" || id == "callback" {
+		if !providerIDPattern.MatchString(id) || id == "default" || id == "login" || id == "callback" || id == "provider" {
 			return fmt.Errorf("invalid or reserved OIDC provider ID %q", id)
 		}
 		if seen[id] {
@@ -52,7 +68,7 @@ func (o *OIDCConfig) loadProviders(env *envReader) error {
 		}
 		seen[id] = true
 		prefix := "OPENLICENSD_OIDC_" + strings.ToUpper(id) + "_"
-		p := OIDCConfig{ID: id, Enabled: env.boolEnv(prefix+"ENABLED", true), ProviderName: getEnv(prefix+"NAME", id), ProviderType: getEnv(prefix+"TYPE", "generic"), IssuerURL: os.Getenv(prefix + "ISSUER_URL"), ClientID: os.Getenv(prefix + "CLIENT_ID"), ClientSecret: os.Getenv(prefix + "CLIENT_SECRET"), RedirectURL: os.Getenv(prefix + "REDIRECT_URL"), Scopes: parseOIDCScopes(os.Getenv(prefix + "SCOPES")), IdentityPolicy: getEnv(prefix+"IDENTITY_POLICY", "verified_email"), EmailAuthority: os.Getenv(prefix + "EMAIL_AUTHORITY"), TenantID: os.Getenv(prefix + "TENANT_ID"), AutoProvision: env.boolEnv(prefix+"AUTO_PROVISION", true), AutoLinkByEmail: env.boolEnv(prefix+"AUTO_LINK_BY_EMAIL", false), DefaultRole: getEnv(prefix+"DEFAULT_ROLE", "viewer"), AdminEmails: parseLowerCSV(os.Getenv(prefix + "ADMIN_EMAILS")), AdminSubjects: parseCSV(os.Getenv(prefix + "ADMIN_SUBJECTS")), AdminObjectIDs: parseLowerCSV(os.Getenv(prefix + "ADMIN_OBJECT_IDS"))}
+		p := OIDCConfig{ID: id, Enabled: env.boolEnv(prefix+"ENABLED", true), ProviderName: getEnv(prefix+"NAME", id), ProviderType: getEnv(prefix+"TYPE", "generic"), IssuerURL: os.Getenv(prefix + "ISSUER_URL"), ClientID: os.Getenv(prefix + "CLIENT_ID"), ClientSecret: os.Getenv(prefix + "CLIENT_SECRET"), RedirectURL: os.Getenv(prefix + "REDIRECT_URL"), Scopes: parseOIDCScopes(os.Getenv(prefix + "SCOPES")), IdentityPolicy: getEnv(prefix+"IDENTITY_POLICY", "verified_email"), EmailAuthority: os.Getenv(prefix + "EMAIL_AUTHORITY"), TenantID: os.Getenv(prefix + "TENANT_ID"), AutoProvision: env.boolEnv(prefix+"AUTO_PROVISION", true), AutoLinkByEmail: env.boolEnv(prefix+"AUTO_LINK_BY_EMAIL", false), DefaultRole: getEnv(prefix+"DEFAULT_ROLE", "viewer"), AdminEmails: parseOIDCSelectors(os.Getenv(prefix+"ADMIN_EMAILS"), true), AdminSubjects: parseOIDCSelectors(os.Getenv(prefix+"ADMIN_SUBJECTS"), false), AdminObjectIDs: parseOIDCSelectors(os.Getenv(prefix+"ADMIN_OBJECT_IDS"), true)}
 		p.RoleSync = getEnv(prefix+"ROLE_SYNC", "on_create")
 		p.RoleMappingClaim = os.Getenv(prefix + "ROLE_MAPPING_CLAIM")
 		p.AccessPolicyClaim = os.Getenv(prefix + "ACCESS_POLICY_CLAIM")
@@ -121,10 +137,6 @@ func (o OIDCConfig) validateProviders() error {
 			return fmt.Errorf("duplicate OIDC issuer for provider %q", p.ID)
 		}
 		seen[p.IssuerURL] = true
-		u, err := url.Parse(p.RedirectURL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.EscapedPath() != "/api/v1/auth/oidc/"+p.ID+"/callback" {
-			return fmt.Errorf("OIDC provider %q redirect URL must use its provider callback path", p.ID)
-		}
 	}
 	return nil
 }

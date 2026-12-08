@@ -769,7 +769,7 @@ func TestEntraOIDCConfiguration(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setRequiredDatabaseEnv(t)
-			for k, v := range map[string]string{"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_PROVIDER_TYPE": tc.provider, "OPENLICENSD_OIDC_IDENTITY_POLICY": tc.policy, "OPENLICENSD_OIDC_EMAIL_AUTHORITY": tc.authority, "OPENLICENSD_OIDC_TENANT_ID": tc.tenantID, "OPENLICENSD_OIDC_ISSUER_URL": tc.issuer, "OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret", "OPENLICENSD_OIDC_REDIRECT_URL": "https://example.com/callback", "OPENLICENSD_OIDC_DEFAULT_ROLE": tc.role, "OPENLICENSD_OIDC_ADMIN_OBJECT_IDS": tc.objectIDs} {
+			for k, v := range map[string]string{"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_PROVIDER_TYPE": tc.provider, "OPENLICENSD_OIDC_IDENTITY_POLICY": tc.policy, "OPENLICENSD_OIDC_EMAIL_AUTHORITY": tc.authority, "OPENLICENSD_OIDC_TENANT_ID": tc.tenantID, "OPENLICENSD_OIDC_ISSUER_URL": tc.issuer, "OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret", "OPENLICENSD_OIDC_REDIRECT_URL": "https://example.com/api/v1/auth/oidc/callback", "OPENLICENSD_OIDC_DEFAULT_ROLE": tc.role, "OPENLICENSD_OIDC_ADMIN_OBJECT_IDS": tc.objectIDs} {
 				t.Setenv(k, v)
 			}
 			_, err := config.Load()
@@ -840,7 +840,7 @@ func TestOIDCAuthorizationConfig(t *testing.T) {
 	for k, v := range map[string]string{
 		"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_ISSUER_URL": "https://idp.example",
 		"OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret",
-		"OPENLICENSD_OIDC_REDIRECT_URL":       "https://app.example/callback",
+		"OPENLICENSD_OIDC_REDIRECT_URL":       "https://app.example/api/v1/auth/oidc/callback",
 		"OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM": "roles", "OPENLICENSD_OIDC_ROLE_MAPPING": `{"admin-role":"admin"}`,
 		"OPENLICENSD_OIDC_ACCESS_POLICY_CLAIM": "groups", "OPENLICENSD_OIDC_ACCESS_ALLOWED_VALUES": "one,two",
 	} {
@@ -862,6 +862,98 @@ func TestOIDCAuthorizationConfig(t *testing.T) {
 			t.Setenv(tc.key, tc.value)
 			if _, err := config.Load(); err == nil {
 				t.Fatal("invalid authorization config accepted")
+			}
+		})
+	}
+}
+
+func TestOIDCHardenedConfiguration(t *testing.T) {
+	cases := []struct {
+		name, key, value string
+		valid            bool
+	}{
+		{"private issuer", "OPENLICENSD_OIDC_ISSUER_URL", "https://idp.internal.example/realms/license/", true},
+		{"loopback development issuer", "OPENLICENSD_OIDC_ISSUER_URL", "http://127.0.0.1:8081/issuer", true},
+		{"insecure remote issuer", "OPENLICENSD_OIDC_ISSUER_URL", "http://idp.example/issuer", false},
+		{"issuer credentials", "OPENLICENSD_OIDC_ISSUER_URL", "https://user:pass@idp.example", false},
+		{"issuer query", "OPENLICENSD_OIDC_ISSUER_URL", "https://idp.example?x=y", false},
+		{"issuer fragment", "OPENLICENSD_OIDC_ISSUER_URL", "https://idp.example/#fragment", false},
+		{"generic microsoft bypass", "OPENLICENSD_OIDC_ISSUER_URL", "https://login.microsoftonline.com/common/v2.0", false},
+		{"generic microsoft trailing dot", "OPENLICENSD_OIDC_ISSUER_URL", "https://login.microsoftonline.com./common/v2.0", false},
+		{"valid loopback redirect", "OPENLICENSD_OIDC_REDIRECT_URL", "http://localhost:8080/api/v1/auth/oidc/callback", true},
+		{"remote http redirect", "OPENLICENSD_OIDC_REDIRECT_URL", "http://app.example/api/v1/auth/oidc/callback", false},
+		{"wrong callback", "OPENLICENSD_OIDC_REDIRECT_URL", "https://app.example/callback", false},
+		{"encoded callback", "OPENLICENSD_OIDC_REDIRECT_URL", "https://app.example/api/v1/auth/oidc/%63allback", false},
+		{"redirect query", "OPENLICENSD_OIDC_REDIRECT_URL", "https://app.example/api/v1/auth/oidc/callback?x=1", false},
+		{"missing openid", "OPENLICENSD_OIDC_SCOPES", "profile,email", false},
+		{"duplicate scope", "OPENLICENSD_OIDC_SCOPES", "openid,openid", false},
+		{"empty scope", "OPENLICENSD_OIDC_SCOPES", "openid,", false},
+		{"invalid scope", "OPENLICENSD_OIDC_SCOPES", "openid,bad scope", false},
+		{"unauthoritative email", "OPENLICENSD_OIDC_ADMIN_EMAILS", "admin@example.com", false},
+		{"empty subject selector", "OPENLICENSD_OIDC_ADMIN_SUBJECTS", "user, ", false},
+		{"duplicate subject", "OPENLICENSD_OIDC_ADMIN_SUBJECTS", "same,same", false},
+		{"case sensitive subjects", "OPENLICENSD_OIDC_ADMIN_SUBJECTS", "Subject,subject", true},
+		{"oversized subject", "OPENLICENSD_OIDC_ADMIN_SUBJECTS", strings.Repeat("a", 256), false},
+		{"invalid tenant", "OPENLICENSD_OIDC_TENANT_ID", "not-a-uuid", false},
+		{"unauthoritative linking", "OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL", "true", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setRequiredDatabaseEnv(t)
+			for key, value := range map[string]string{
+				"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_ISSUER_URL": "https://idp.example", "OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret", "OPENLICENSD_OIDC_REDIRECT_URL": "https://app.example/api/v1/auth/oidc/callback",
+			} {
+				t.Setenv(key, value)
+			}
+			t.Setenv(tc.key, tc.value)
+			_, err := config.Load()
+			if (err == nil) != tc.valid {
+				t.Fatalf("Load error = %v, valid = %v", err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestOIDCAdminEmailSelectors(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{{"admin@example.com", true}, {"not-an-email", false}, {"admin@example.com,ADMIN@example.com", false}, {"admin@example.com,", false}} {
+		t.Run(tc.value, func(t *testing.T) {
+			setRequiredDatabaseEnv(t)
+			for key, value := range map[string]string{"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_ISSUER_URL": "https://idp.example", "OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret", "OPENLICENSD_OIDC_REDIRECT_URL": "https://app.example/api/v1/auth/oidc/callback", "OPENLICENSD_OIDC_EMAIL_AUTHORITY": "provider_verified", "OPENLICENSD_OIDC_ADMIN_EMAILS": tc.value} {
+				t.Setenv(key, value)
+			}
+			_, err := config.Load()
+			if (err == nil) != tc.valid {
+				t.Fatalf("Load error = %v", err)
+			}
+		})
+	}
+}
+
+func TestOIDCReservedProviderID(t *testing.T) {
+	for _, id := range []string{"default", "login", "callback", "provider"} {
+		t.Run(id, func(t *testing.T) {
+			setRequiredDatabaseEnv(t)
+			t.Setenv("OPENLICENSD_OIDC_ENABLED", "true")
+			t.Setenv("OPENLICENSD_OIDC_PROVIDERS", id)
+			if _, err := config.Load(); err == nil {
+				t.Fatalf("reserved provider %q accepted", id)
+			}
+		})
+	}
+}
+
+func TestGoogleAuthorityCannotBeWeakened(t *testing.T) {
+	for _, provider := range []string{"google", "generic"} {
+		t.Run(provider, func(t *testing.T) {
+			setRequiredDatabaseEnv(t)
+			for key, value := range map[string]string{"OPENLICENSD_OIDC_ENABLED": "true", "OPENLICENSD_OIDC_PROVIDER_TYPE": provider, "OPENLICENSD_OIDC_ISSUER_URL": "https://accounts.google.com", "OPENLICENSD_OIDC_EMAIL_AUTHORITY": "provider_verified", "OPENLICENSD_OIDC_CLIENT_ID": "client", "OPENLICENSD_OIDC_CLIENT_SECRET": "secret", "OPENLICENSD_OIDC_REDIRECT_URL": "https://app.example/api/v1/auth/oidc/callback"} {
+				t.Setenv(key, value)
+			}
+			if _, err := config.Load(); err == nil {
+				t.Fatal("generic authority accepted for Google issuer")
 			}
 		})
 	}

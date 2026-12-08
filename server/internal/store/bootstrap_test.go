@@ -26,6 +26,7 @@ func TestBootstrapAdminNoOpWhenUsersExist(t *testing.T) {
 
 	before := count
 	cfg := &config.Config{
+		LocalLoginEnabled: true,
 		BootstrapAdmin: config.BootstrapAdminConfig{
 			Email:        "bootstrap-noop-" + uuid.NewString() + "@example.com",
 			Name:         "Bootstrap",
@@ -62,6 +63,7 @@ func TestBootstrapAdminConcurrent(t *testing.T) {
 
 	email := "bootstrap-concurrent-" + uuid.NewString() + "@example.com"
 	cfg := &config.Config{
+		LocalLoginEnabled: true,
 		BootstrapAdmin: config.BootstrapAdminConfig{
 			Email:        email,
 			Name:         "Bootstrap Admin",
@@ -130,6 +132,7 @@ func TestBootstrapAdminSeedsEmptyDB(t *testing.T) {
 
 	email := "bootstrap-seed-" + uuid.NewString() + "@example.com"
 	cfg := &config.Config{
+		LocalLoginEnabled: true,
 		BootstrapAdmin: config.BootstrapAdminConfig{
 			Email:        email,
 			Name:         "Seed Admin",
@@ -178,7 +181,8 @@ func TestBootstrapAdminMissingEnvOnEmptyDB(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		BootstrapAdmin: config.BootstrapAdminConfig{},
+		LocalLoginEnabled: true,
+		BootstrapAdmin:    config.BootstrapAdminConfig{},
 	}
 
 	err = store.BootstrapAdmin(ctx, st, cfg)

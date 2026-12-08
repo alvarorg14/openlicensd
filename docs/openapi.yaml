@@ -582,7 +582,8 @@ paths:
       tags: [Users]
       summary: Update a user
       description: |
-        Updates a user's email, name, and role. Demoting the last enabled admin
+        Updates a user's email, name, and role. Demoting the last enabled admin, or
+        the only administrator with a potentially usable configured login method,
         is rejected with `400` (`cannot demote the last admin`), including when
         the caller authenticates with an admin API token. Email and name updates
         that keep `role=admin` are allowed.
@@ -633,7 +634,8 @@ paths:
       summary: Delete a user
       description: |
         Permanently deletes a user. Cannot delete your own account. Deleting the
-        last enabled admin is rejected with `400` (`cannot delete the last admin`),
+        last enabled admin or only administrator with a potentially usable configured
+        login method is rejected with `400` (`cannot delete the last admin`),
         including when the caller authenticates with an admin API token.
 
         **Required role:** `admin`.
@@ -790,7 +792,8 @@ paths:
       summary: Disable a user
       description: |
         Disables a user account and revokes all of their sessions. Cannot disable
-        your own account. Disabling the last enabled admin is rejected with `400`
+        your own account. Disabling the last enabled admin or only administrator with a
+        potentially usable configured login method is rejected with `400`
         (`cannot disable the last admin`), including when the caller authenticates
         with an admin API token.
 
@@ -2724,7 +2727,7 @@ components:
           $ref: "#/components/schemas/Role"
         auth_method:
           type: string
-          enum: [session, api_token]
+          enum: [session, api_token, operator]
         client_ip:
           type: ["string", "null"]
         user_agent:

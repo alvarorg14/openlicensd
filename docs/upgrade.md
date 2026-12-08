@@ -49,6 +49,10 @@ Expect `completed = true`, zero pending rows, and the expected count under the c
 
 Supply all named provider credentials before enabling them. In `secret.mode=create`, move `secret.data.oidcClientSecret` to `secret.data.oidcClientSecrets.<provider-id>` and remove the legacy value. In `existing` mode, replace `OPENLICENSD_OIDC_CLIENT_SECRET` in the referenced Secret with each `OPENLICENSD_OIDC_<UPPERCASE_ID>_CLIENT_SECRET`. In `externalSecrets` mode, update `secret.externalSecrets.remoteRefs` and the remote secret references to produce those named keys, removing the old key. Verify the resulting Secret contains the intended keys without printing secret values. Restart the workload after externally managed Secret changes; they do not automatically trigger the chart checksum rollout. Avoid `helm upgrade --reuse-values` when it would retain obsolete legacy values or keys; use a reviewed complete values file and inspect the rendered resources. Nonempty mixed legacy and named settings are intentionally rejected.
 
+## Offline recovery audit migration (020)
+
+Migration `020_operator_audit.sql` permits `operator` audit actors for explicit offline administrator recovery. It is forward-only. Restore a pre-upgrade backup before rolling back to a version that cannot represent these audit events; the restore loses writes after the backup. See [administrator recovery](oidc-sso.md#administrator-bootstrap-and-recovery).
+
 ## Upgrading to v0.9.0 — discrete database configuration
 
 OpenLicensd v0.9.0 removes `OPENLICENSD_DATABASE_URL`. Configure PostgreSQL with discrete variables instead:

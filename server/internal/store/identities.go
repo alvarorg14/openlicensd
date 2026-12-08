@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // ErrLegacyOIDCMigration indicates that historical OIDC identities require operator action.
@@ -20,6 +22,14 @@ func (s *Store) LegacyOIDCPendingCount(ctx context.Context) (int64, error) {
 	var count int64
 	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM legacy_oidc_identities_pending`).Scan(&count)
 	return count, err
+}
+
+// HasPotentialOIDCAdminLogin checks configured issuer associations, not IdP
+// availability, access policies, or whether the account can authenticate.
+func (s *Store) HasPotentialOIDCAdminLogin(ctx context.Context, issuers []string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id WHERE u.role='admin' AND u.disabled_at IS NULL AND i.issuer=ANY($1::text[]))`, issuers).Scan(&exists)
+	return exists, err
 }
 
 type UserIdentity struct {
@@ -185,9 +195,33 @@ func (s *Store) MigrateLegacyOIDC(ctx context.Context, issuer string) (int64, er
 
 // HasUsableLocalLogin checks whether an enabled user has a local password.
 func (s *Store) HasUsableLocalLogin(ctx context.Context) (bool, error) {
-	var exists bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE password_hash IS NOT NULL AND password_hash <> '' AND disabled_at IS NULL AND (locked_until IS NULL OR locked_until <= NOW()))`).Scan(&exists)
-	return exists, err
+	return s.hasUsableLocalLogin(ctx, false)
+}
+
+// HasUsableLocalAdminLogin checks account state and credential structure; it
+// cannot determine whether anyone knows the password.
+func (s *Store) HasUsableLocalAdminLogin(ctx context.Context) (bool, error) {
+	return s.hasUsableLocalLogin(ctx, true)
+}
+
+func (s *Store) hasUsableLocalLogin(ctx context.Context, adminOnly bool) (bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT COALESCE(email, ''), password_hash FROM users WHERE password_hash IS NOT NULL AND disabled_at IS NULL AND (locked_until IS NULL OR locked_until <= NOW()) AND (NOT $1 OR role='admin')`, adminOnly)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var email, hash string
+		if err := rows.Scan(&email, &hash); err != nil {
+			return false, err
+		}
+		address, parseErr := mail.ParseAddress(email)
+		_, hashErr := bcrypt.Cost([]byte(hash))
+		if parseErr == nil && address.Name == "" && address.Address == email && hashErr == nil {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // LinkOIDCByEmail atomically links only an enabled local account with no external identities.

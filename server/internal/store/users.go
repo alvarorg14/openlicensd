@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"errors"
+	"net/mail"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type Role string
@@ -226,7 +228,7 @@ func (s *Store) GetUserByEmail(ctx context.Context, email string) (*User, error)
 	return u, nil
 }
 
-func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, email, name string, role Role) (*User, error) {
+func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, email, name string, role Role, availability ...AuthAvailability) (*User, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if role == RoleAdmin {
 		return s.updateUser(ctx, s.pool, id, email, name, role)
@@ -237,6 +239,9 @@ func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, email, name string
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	existing, err := getUserByIDTx(ctx, tx, id)
 	if err != nil {
@@ -246,7 +251,7 @@ func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, email, name string
 		return nil, nil
 	}
 	if existing.Role == RoleAdmin && existing.DisabledAt == nil {
-		if err := ensureNotLastEnabledAdminTx(ctx, tx, id); err != nil {
+		if err := ensureNotLastEnabledAdminTx(ctx, tx, id, availability...); err != nil {
 			return nil, err
 		}
 	}
@@ -280,6 +285,9 @@ func (s *Store) updateUser(ctx context.Context, q querier, id uuid.UUID, email, 
 }
 
 func (s *Store) SetUserPassword(ctx context.Context, id uuid.UUID, passwordHash string) error {
+	if _, err := bcrypt.Cost([]byte(passwordHash)); err != nil {
+		return errors.New("invalid password hash")
+	}
 	const q = `
 		UPDATE users
 		SET password_hash = $2, updated_at = NOW()
@@ -296,7 +304,7 @@ func (s *Store) SetUserPassword(ctx context.Context, id uuid.UUID, passwordHash 
 	return nil
 }
 
-func (s *Store) SetUserDisabled(ctx context.Context, id uuid.UUID, disabled bool) (*User, error) {
+func (s *Store) SetUserDisabled(ctx context.Context, id uuid.UUID, disabled bool, availability ...AuthAvailability) (*User, error) {
 	if !disabled {
 		return s.setUserDisabled(ctx, s.pool, id, disabled)
 	}
@@ -306,6 +314,9 @@ func (s *Store) SetUserDisabled(ctx context.Context, id uuid.UUID, disabled bool
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	existing, err := getUserByIDTx(ctx, tx, id)
 	if err != nil {
@@ -315,7 +326,7 @@ func (s *Store) SetUserDisabled(ctx context.Context, id uuid.UUID, disabled bool
 		return nil, nil
 	}
 	if existing.Role == RoleAdmin && existing.DisabledAt == nil {
-		if err := ensureNotLastEnabledAdminTx(ctx, tx, id); err != nil {
+		if err := ensureNotLastEnabledAdminTx(ctx, tx, id, availability...); err != nil {
 			return nil, err
 		}
 	}
@@ -357,12 +368,15 @@ func (s *Store) setUserDisabled(ctx context.Context, q querier, id uuid.UUID, di
 	return u, nil
 }
 
-func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) (bool, error) {
+func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID, availability ...AuthAvailability) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockAdminLifecycle(ctx, tx); err != nil {
+		return false, err
+	}
 
 	existing, err := getUserByIDTx(ctx, tx, id)
 	if err != nil {
@@ -372,7 +386,7 @@ func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) (bool, error) {
 		return false, nil
 	}
 	if existing.Role == RoleAdmin && existing.DisabledAt == nil {
-		if err := ensureNotLastEnabledAdminTx(ctx, tx, id); err != nil {
+		if err := ensureNotLastEnabledAdminTx(ctx, tx, id, availability...); err != nil {
 			return false, err
 		}
 	}
@@ -393,13 +407,31 @@ type querier interface {
 
 // ensureNotLastEnabledAdminTx locks enabled admin rows in stable order and rejects
 // when targetID is the sole remaining enabled admin.
-func ensureNotLastEnabledAdminTx(ctx context.Context, tx pgx.Tx, targetID uuid.UUID) error {
+type AuthAvailability struct {
+	LocalEnabled bool
+	Issuers      []string
+}
+
+const adminLifecycleLockID int64 = 0x4f50454e41444d4e // "OPENADMN"
+
+func lockAdminLifecycle(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, adminLifecycleLockID)
+	return err
+}
+
+func ensureNotLastEnabledAdminTx(ctx context.Context, tx pgx.Tx, targetID uuid.UUID, availability ...AuthAvailability) error {
+	var policy AuthAvailability
+	if len(availability) > 0 {
+		policy = availability[0]
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT id
+		SELECT id, COALESCE(email,''), password_hash,
+		       (locked_until IS NULL OR locked_until <= NOW()),
+		       EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=users.id AND i.issuer=ANY($1::text[]))
 		FROM users
 		WHERE role = 'admin' AND disabled_at IS NULL
 		ORDER BY id
-		FOR UPDATE`)
+		FOR UPDATE`, policy.Issuers)
 	if err != nil {
 		return err
 	}
@@ -407,20 +439,34 @@ func ensureNotLastEnabledAdminTx(ctx context.Context, tx pgx.Tx, targetID uuid.U
 
 	var count int
 	var targetFound bool
+	var targetUsable bool
+	var otherUsable bool
 	for rows.Next() {
 		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var email string
+		var hash *string
+		var unlocked, oidcUsable bool
+		if err := rows.Scan(&id, &email, &hash, &unlocked, &oidcUsable); err != nil {
 			return err
 		}
 		count++
+		localUsable := false
+		if policy.LocalEnabled && unlocked && hash != nil {
+			address, parseErr := mail.ParseAddress(email)
+			_, hashErr := bcrypt.Cost([]byte(*hash))
+			localUsable = parseErr == nil && address.Name == "" && address.Address == email && hashErr == nil
+		}
 		if id == targetID {
 			targetFound = true
+			targetUsable = oidcUsable || localUsable
+		} else if oidcUsable || localUsable {
+			otherUsable = true
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if targetFound && count <= 1 {
+	if targetFound && (count <= 1 || (len(availability) > 0 && targetUsable && !otherUsable)) {
 		return ErrLastAdmin
 	}
 	return nil

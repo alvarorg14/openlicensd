@@ -74,6 +74,38 @@ OPENLICENSD_OIDC_PROVIDER_NAME=Google
 OPENLICENSD_OIDC_ADMIN_EMAILS=admin@example.com
 ```
 
+## Administrator bootstrap and recovery
+
+On an empty database with local login enabled, set a valid `OPENLICENSD_BOOTSTRAP_ADMIN_EMAIL` and bcrypt `OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH`. Startup creates one local administrator and ignores the bootstrap values once any user exists. Keep a working local administrator where possible.
+
+For an SSO-only fresh installation set `OPENLICENSD_LOCAL_LOGIN_ENABLED=false`, enable OIDC and leave automatic provisioning enabled. Configure at least one explicit initial administrator selector on an enabled provider:
+
+- Google: a case-sensitive `OPENLICENSD_OIDC_ADMIN_SUBJECTS`, or `OPENLICENSD_OIDC_ADMIN_EMAILS` with Google email authority. Gmail addresses and Workspace addresses backed by the actual `hd` claim can be authoritative; a Google account using a third-party email is not automatically authoritative.
+- Microsoft Entra: the immutable `OPENLICENSD_OIDC_ADMIN_OBJECT_IDS` or case-sensitive OIDC `OPENLICENSD_OIDC_ADMIN_SUBJECTS`. Entra email is not an administrator selector.
+- Generic OIDC: an immutable subject, or an email only when the operator explicitly trusts `OPENLICENSD_OIDC_EMAIL_AUTHORITY=provider_verified`. That choice authorizes this provider's verified email assertions for linking and initial admin assignment; make it only when justified.
+- A trusted `roles` or `groups` claim mapping to `admin`, for example `OPENLICENSD_OIDC_ROLE_MAPPING_CLAIM=roles` and `OPENLICENSD_OIDC_ROLE_MAPPING='{"LicenseAdmin":"admin"}'`.
+
+For named providers insert the uppercased provider ID before each provider setting. A configured selector is only a potential path: the IdP, account and access policy must actually allow a matching user. Role mappings and selectors apply only when an account is created; startup and subsequent logins never promote existing users. Avoid `defaultRole=admin`: it grants every newly provisioned user administrator access and is not an explicit bootstrap selector.
+
+If no administrator can sign in, an operator with runtime and database access can explicitly create a **new** local recovery administrator. This command never modifies an existing account or resets its password. Provide the password through a protected pipe or mounted secret, not a process argument or shell history:
+
+```bash
+cat /run/secrets/openlicensd-recovery-password | openlicensd admin recover \
+  --email recovery-admin@example.com --password-stdin
+```
+
+The password must be a single line of 8–72 bytes. The command reads the normal `OPENLICENSD_DATABASE_*` settings independently of OIDC settings, applies pending database migrations (follow the [controlled-stop upgrade procedure](upgrade.md#historical-oidc-identity-upgrade-migration-016) when upgrading an old installation), and writes an `admin.recover` audit event in the same transaction as account creation. Run it in an appropriately secured one-shot job or container with the same database configuration; the published image is distroless and does not contain a shell. With a running Kubernetes pod and a protected local secret file, `kubectl exec -i deploy/openlicensd -- /openlicensd admin recover --email recovery-admin@example.com --password-stdin < /secure/recovery-password` is one option. If no pod is running, use an operator-controlled one-shot Job with equivalent ConfigMap and Secret references.
+
+Enable local login in the application configuration, redeploy, and sign in as the recovery account. Restore a durable administrator method, then disable or delete the recovery account and remove its temporary secret. Configuration changes require appropriate deployment access and may restart services. Last-administrator checks consider enabled local credentials and identities for configured providers, but cannot prove that a password is known, an IdP is reachable, or its policy will admit the administrator. The offline recovery mechanism remains necessary for those cases.
+
+### URL and scope validation
+
+Recognized Microsoft Entra issuer hosts require the `entra` adapter and a matching tenant UUID; selecting `generic` cannot bypass the tenant and email trust rules. Google issuer configurations cannot use the broader `provider_verified` authority. Administrator emails require an authoritative email policy; invalid or duplicate selectors are rejected.
+
+Issuer and redirect URLs must be absolute HTTPS URLs with a host and without credentials, queries or fragments. HTTP is allowed only for `localhost` and loopback IP addresses in local development. The redirect path must be exactly `/api/v1/auth/oidc/callback` for legacy configuration or `/api/v1/auth/oidc/<provider>/callback` for a named provider; encoded paths are rejected. Use the actual external application origin and register the exact URI at the IdP. Issuer strings, paths and trailing slashes are not normalized. Private enterprise HTTPS issuers are supported.
+
+Scopes are comma-separated; `openid` is required. Empty entries, duplicates and invalid scope syntax are rejected. `profile` and `email` are optional claims scopes, though the verified-email identity policy requires a verified email claim. Normal Entra login does not require Microsoft Graph permissions, `offline_access`, or stored refresh tokens. Invalid or unreachable provider discovery currently fails application startup rather than advertising a partially initialized provider; ensure a working local recovery path and investigate IdP connectivity before retrying.
+
 ## User provisioning and roles
 
 The default `verified_email` policy requires a verified email. The opt-in `trusted_issuer` policy accepts a missing verification claim only for a tenant-specific Entra provider; an explicitly false, null or malformed verification claim is rejected.
@@ -304,7 +336,7 @@ See the [authentication security review](oidc-security-review.md) for the automa
 
 ## Multiple providers
 
-Set `OPENLICENSD_OIDC_ENABLED=true` and `OPENLICENSD_OIDC_PROVIDERS=google,entra` to configure named providers. Each name uses the prefix `OPENLICENSD_OIDC_<UPPERCASE_ID>_` and its own `ISSUER_URL`, `CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URL`, `NAME`, `TYPE`, `SCOPES`, identity and email policies, provisioning options, role, and administrator selectors. See `.env.example` for an example. IDs must match `[a-z][a-z0-9_]{0,31}`; `default`, `login`, and `callback` are reserved. Duplicate IDs and issuers are rejected. The callback path for each provider is `/api/v1/auth/oidc/<id>/callback`. Provider IDs are aliases: identities are still resolved by validated issuer and subject.
+Set `OPENLICENSD_OIDC_ENABLED=true` and `OPENLICENSD_OIDC_PROVIDERS=google,entra` to configure named providers. Each name uses the prefix `OPENLICENSD_OIDC_<UPPERCASE_ID>_` and its own `ISSUER_URL`, `CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URL`, `NAME`, `TYPE`, `SCOPES`, identity and email policies, provisioning options, role, and administrator selectors. See `.env.example` for an example. IDs must match `[a-z][a-z0-9_]{0,31}`; `default`, `login`, `callback`, and `provider` are reserved. Duplicate IDs and issuers are rejected. The callback path for each provider is `/api/v1/auth/oidc/<id>/callback`. Provider IDs are aliases: identities are still resolved by validated issuer and subject.
 
 Do not combine named settings with legacy single-provider variables. The global `OPENLICENSD_OIDC_LEGACY_ISSUER` remains valid with either configuration for the one-time historical migration. With no provider list, the legacy provider remains `default` and its original login and callback URLs continue to work. A named-provider deployment does not expose those legacy routes.
 

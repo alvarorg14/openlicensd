@@ -21,4 +21,10 @@ fi
 helm template test "$chart" -f "$base" -f "$values" --set secret.mode=existing --set secret.existingSecret=existing-secret > /dev/null
 out=$(helm template test "$chart" -f "$base" -f "$values" --set secret.mode=externalSecrets --set secret.externalSecrets.secretStoreRef.name=store --set 'secret.externalSecrets.remoteRefs[0].secretKey=OPENLICENSD_OIDC_GOOGLE_CLIENT_SECRET' --set 'secret.externalSecrets.remoteRefs[0].remoteRef.key=oidc/google' --show-only templates/externalsecret.yaml)
 grep -q 'OPENLICENSD_OIDC_GOOGLE_CLIENT_SECRET' <<< "$out"
+for id in default login callback provider; do
+  if helm template test "$chart" -f "$base" --set config.oidc.enabled=true --set "config.oidc.providers.$id.enabled=false" > /dev/null 2>&1; then
+    echo "reserved provider ID $id was accepted" >&2
+    exit 1
+  fi
+done
 printf 'Helm OIDC rendering passed\n'
