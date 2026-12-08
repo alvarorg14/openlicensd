@@ -71,7 +71,7 @@ This document provides context and guidelines for AI coding assistants working o
 | `license` | `server/internal/license/` | Key generation, SHA-256 hashing, validation logic |
 | `maintenance` | `server/internal/maintenance/` | Background tasks (expired session cleanup, optional audit log retention pruning) |
 | `logging` | `server/internal/logging/` | Structured `slog` output, request-scoped loggers, HTTP request logging middleware |
-| `metrics` | `server/internal/metrics/` | Prometheus registry, HTTP middleware, license validation counters, pgxpool collector |
+| `metrics` | `server/internal/metrics/` | Prometheus registry, HTTP middleware, license validation and bounded OIDC flow metrics, pgxpool collector |
 | `ratelimit` | `server/internal/ratelimit/` | Token bucket rate limiting for public, login, and authenticated endpoints; in-memory (default) or Postgres-backed shared buckets |
 | `store` | `server/internal/store/` | PostgreSQL CRUD for products, policies, licenses, machines; validation recording; migrations |
 | `static` | `server/internal/static/` | Embedded Nuxt SPA file server |

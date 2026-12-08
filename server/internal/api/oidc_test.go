@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ type mockOIDCProvider struct {
 	issuer         string
 	key            *rsa.PrivateKey
 	kid            string
+	keyMu          sync.RWMutex
 	clientID       string
 	expectedSecret string
 	pending        map[string]mockOIDCPending
@@ -49,9 +52,14 @@ type mockOIDCPending struct {
 	omitEmail         bool
 	tokenOverrides    map[string]any
 	invalidSignature  bool
+	challenge         string
 }
 
 func newMockOIDCProvider(t *testing.T, clientID string) *mockOIDCProvider {
+	return newMockOIDCProviderWithTLS(t, clientID, false)
+}
+
+func newMockOIDCProviderWithTLS(t *testing.T, clientID string, useTLS bool) *mockOIDCProvider {
 	t.Helper()
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -67,7 +75,11 @@ func newMockOIDCProvider(t *testing.T, clientID string) *mockOIDCProvider {
 	}
 
 	mux := http.NewServeMux()
-	m.server = httptest.NewServer(mux)
+	if useTLS {
+		m.server = httptest.NewTLSServer(mux)
+	} else {
+		m.server = httptest.NewServer(mux)
+	}
 	m.issuer = m.server.URL
 
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
@@ -84,7 +96,9 @@ func newMockOIDCProvider(t *testing.T, clientID string) *mockOIDCProvider {
 
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		jwk := jose.JSONWebKey{Key: &key.PublicKey, KeyID: m.kid, Use: "sig", Algorithm: string(jose.RS256)}
+		m.keyMu.RLock()
+		jwk := jose.JSONWebKey{Key: &m.key.PublicKey, KeyID: m.kid, Use: "sig", Algorithm: string(jose.RS256)}
+		m.keyMu.RUnlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []jose.JSONWebKey{jwk}})
 	})
 
@@ -115,6 +129,13 @@ func newMockOIDCProvider(t *testing.T, clientID string) *mockOIDCProvider {
 		if !ok {
 			http.Error(w, "unknown code", http.StatusBadRequest)
 			return
+		}
+		if pending.challenge != "" {
+			verifierHash := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			if base64.RawURLEncoding.EncodeToString(verifierHash[:]) != pending.challenge {
+				http.Error(w, "invalid PKCE verifier", http.StatusBadRequest)
+				return
+			}
 		}
 
 		sub := pending.sub
@@ -160,6 +181,8 @@ func (m *mockOIDCProvider) setPending(code, nonce, sub, email, name, picture str
 }
 
 func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, emailVerified *bool, omitEmailVerified bool, tenantID, objectID string, omitEmail bool, overrides map[string]any, invalidSignature bool) (string, error) {
+	m.keyMu.RLock()
+	defer m.keyMu.RUnlock()
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.RS256, Key: m.key},
 		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", m.kid),
@@ -212,6 +235,18 @@ func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, 
 		token = strings.Join(parts, ".")
 	}
 	return token, nil
+}
+
+func (m *mockOIDCProvider) rotateKey(t *testing.T) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.keyMu.Lock()
+	m.key = key
+	m.kid = "rotated-key"
+	m.keyMu.Unlock()
 }
 
 func setupOIDCTestEnv(t *testing.T, idp *mockOIDCProvider, redirectURL string) (http.Handler, *store.Store) {
@@ -859,6 +894,47 @@ func TestOIDCExchangeRejectsInvalidTokens(t *testing.T) {
 				t.Fatal("invalid token accepted")
 			}
 		})
+	}
+}
+
+func TestOIDCExchangeRefreshesRotatedSigningKey(t *testing.T) {
+	ctx := context.Background()
+	idp := newMockOIDCProvider(t, "rotation-client")
+	client, err := appoidc.New(ctx, appoidc.Config{IssuerURL: idp.issuer, ClientID: idp.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/callback", Scopes: []string{"openid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.pending["test-code"] = mockOIDCPending{nonce: "nonce", sub: "rotation-subject"}
+	if _, err = client.Exchange(ctx, "test-code", "verifier", "nonce"); err != nil {
+		t.Fatalf("initial signing key: %v", err)
+	}
+	idp.rotateKey(t)
+	if _, err = client.Exchange(ctx, "test-code", "verifier", "nonce"); err != nil {
+		t.Fatalf("rotated signing key: %v", err)
+	}
+}
+
+func TestOIDCExchangeUsesPKCEVerifier(t *testing.T) {
+	ctx := context.Background()
+	idp := newMockOIDCProvider(t, "pkce-client")
+	client, err := appoidc.New(ctx, appoidc.Config{IssuerURL: idp.issuer, ClientID: idp.clientID, ClientSecret: "secret", RedirectURL: "http://example.com/callback", Scopes: []string{"openid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := strings.Repeat("a", 64)
+	authorizationURL, err := url.Parse(client.AuthCodeURL("state", "nonce", verifier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authorizationURL.Query().Get("code_challenge_method") != "S256" {
+		t.Fatal("expected S256 PKCE")
+	}
+	idp.pending["test-code"] = mockOIDCPending{nonce: "nonce", challenge: authorizationURL.Query().Get("code_challenge")}
+	if _, err = client.Exchange(ctx, "test-code", "wrong-verifier", "nonce"); err == nil {
+		t.Fatal("wrong verifier accepted")
+	}
+	if _, err = client.Exchange(ctx, "test-code", verifier, "nonce"); err != nil {
+		t.Fatalf("correct verifier rejected: %v", err)
 	}
 }
 

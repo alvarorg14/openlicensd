@@ -3,6 +3,8 @@ package api_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/alvarorg14/openlicensd/server/internal/api"
@@ -22,6 +24,7 @@ func TestOIDCRoleMappingAndAccessOnEveryLogin(t *testing.T) {
 		RoleMappingClaim: "roles", RoleMapping: map[string]string{"operator": "operator", "admin": "admin"},
 		AccessPolicyClaim: "roles", AccessAllowedValues: []string{"operator", "admin"},
 	}}
+	cfg.Metrics.Enabled = true
 	st, err := store.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -62,5 +65,18 @@ func TestOIDCRoleMappingAndAccessOnEveryLogin(t *testing.T) {
 	denied := login([]any{"admin", nil})
 	if denied.Header.Get("Location") == "/licenses" || findCookie(denied.Cookies(), auth.SessionCookieName) != nil {
 		t.Fatal("malformed access claim created session")
+	}
+	unknown := httptest.NewRecorder()
+	handler.ServeHTTP(unknown, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/unconfigured-provider/callback", nil))
+	scrape := httptest.NewRecorder()
+	srv.MetricsHandler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	metrics := scrape.Body.String()
+	for _, want := range []string{`openlicensd_oidc_flows_started_total{provider="default",purpose="login"} 3`, `openlicensd_oidc_callbacks_total{outcome="login",provider="default"} 2`, `openlicensd_oidc_callbacks_total{outcome="failure",provider="default"} 1`} {
+		if !strings.Contains(metrics, want) {
+			t.Fatalf("missing metric %q", want)
+		}
+	}
+	if strings.Contains(metrics, email) || strings.Contains(metrics, subject) || strings.Contains(metrics, "unconfigured-provider") {
+		t.Fatal("identity data leaked into metrics")
 	}
 }

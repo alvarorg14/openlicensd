@@ -121,7 +121,7 @@ built-in billing, or client SDKs beyond Go.
 - **Audit log** — append-only record of admin mutations (who, what, when, IP) for compliance
 - Single binary distribution with embedded UI (published releases: Linux amd64/arm64; see [docs/deployment.md](docs/deployment.md#platforms))
 - PostgreSQL storage with automatic migrations
-- Prometheus metrics on a dedicated listener (`/metrics` on `:9090` by default)
+- Prometheus metrics on a dedicated listener (`/metrics` on `:9090` by default), including bounded OIDC flow outcomes
 - Helm chart for Kubernetes deployment
 
 ## 🚀 Quick Start

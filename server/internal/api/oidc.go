@@ -87,6 +87,7 @@ func (s *Server) startOIDCFlow(w http.ResponseWriter, r *http.Request, p *oidcPr
 	if err = s.store.CreateOIDCTransaction(r.Context(), oidcStateHash(state), tx); err != nil {
 		return "", err
 	}
+	s.metrics.RecordOIDCStart(p.config.ID, flow.Purpose)
 	setOIDCFlowCookie(w, oidcCookiePrefix+state, key, s.cfg.CookieSecure, int(oidcFlowMaxAge.Seconds()))
 	return p.client.AuthCodeURL(state, flow.Nonce, flow.Verifier), nil
 }
@@ -97,6 +98,9 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	started := time.Now()
+	outcome := "failure"
+	defer func() { s.metrics.RecordOIDCCallback(p.config.ID, outcome, time.Since(started)) }()
 	query := r.URL.Query()
 	if len(query["state"]) != 1 || !validOIDCState(query.Get("state")) {
 		redirectSSOError(w, r, "state_missing")
@@ -167,7 +171,9 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if payload.Purpose == "link" {
-		s.completeOIDCLinkCallback(w, r, p, claims, payload)
+		if s.completeOIDCLinkCallback(w, r, p, claims, payload) {
+			outcome = "link"
+		}
 		return
 	}
 	user, err := auth.ResolveOIDCUser(r.Context(), s.store, p.config, policy, claims)
@@ -197,6 +203,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		logging.FromContext(r.Context()).Warn("clear failed login failed", slog.String("user_id", user.ID.String()), slog.Any("err", err))
 	}
 	s.auth.SetSessionCookies(w, tokens)
+	outcome = "login"
 	target := "/licenses"
 	if v := sanitizeReturnTo(payload.ReturnTo); v != "" {
 		target = v

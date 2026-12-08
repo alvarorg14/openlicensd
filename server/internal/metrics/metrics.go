@@ -22,6 +22,9 @@ type Metrics struct {
 	httpDuration    *prometheus.HistogramVec
 	validations     *prometheus.CounterVec
 	rateLimitErrors *prometheus.CounterVec
+	oidcStarts      *prometheus.CounterVec
+	oidcCallbacks   *prometheus.CounterVec
+	oidcDuration    *prometheus.HistogramVec
 	buildInfo       *prometheus.GaugeVec
 }
 
@@ -57,6 +60,22 @@ func New(version string, poolStat func() *PoolStat) *Metrics {
 			Name:      "rate_limit_errors_total",
 			Help:      "Postgres rate limit backend failures.",
 		}, []string{"scope"}),
+		oidcStarts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "oidc_flows_started_total",
+			Help:      "OIDC browser flows started by configured provider and purpose.",
+		}, []string{"provider", "purpose"}),
+		oidcCallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "oidc_callbacks_total",
+			Help:      "OIDC callback outcomes by configured provider.",
+		}, []string{"provider", "outcome"}),
+		oidcDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace,
+			Name:      "oidc_callback_duration_seconds",
+			Help:      "OIDC callback processing time by configured provider.",
+			Buckets:   prometheus.DefBuckets,
+		}, []string{"provider"}),
 		buildInfo: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "build_info",
@@ -69,6 +88,9 @@ func New(version string, poolStat func() *PoolStat) *Metrics {
 		m.httpDuration,
 		m.validations,
 		m.rateLimitErrors,
+		m.oidcStarts,
+		m.oidcCallbacks,
+		m.oidcDuration,
 		m.buildInfo,
 	)
 
@@ -78,6 +100,29 @@ func New(version string, poolStat func() *PoolStat) *Metrics {
 
 	m.buildInfo.WithLabelValues(version).Set(1)
 	return m
+}
+
+// RecordOIDCStart accepts only IDs looked up in the configured provider registry.
+func (m *Metrics) RecordOIDCStart(provider, purpose string) {
+	if m == nil {
+		return
+	}
+	if purpose != "link" {
+		purpose = "login"
+	}
+	m.oidcStarts.WithLabelValues(provider, purpose).Inc()
+}
+
+// RecordOIDCCallback accepts only IDs looked up in the configured provider registry.
+func (m *Metrics) RecordOIDCCallback(provider, outcome string, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	if outcome != "login" && outcome != "link" {
+		outcome = "failure"
+	}
+	m.oidcCallbacks.WithLabelValues(provider, outcome).Inc()
+	m.oidcDuration.WithLabelValues(provider).Observe(duration.Seconds())
 }
 
 // Handler returns an HTTP handler that serves Prometheus metrics.
