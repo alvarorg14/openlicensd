@@ -88,6 +88,20 @@ For recovery, retain a local administrator. SSO-only setups must ensure an admin
 
 **Disabling users:** a disabled user cannot sign in via SSO or local login. All their sessions are revoked when disabled.
 
+## Managing linked identities
+
+To add another provider to an existing account, sign out and sign in again, open **Account security**, and select **Link** beside the provider. Complete its sign-in in the same browser. OpenLicensd verifies the identity and completes the link with a same-origin confirmation using the original session; its Strict session cookie is not sent to the provider callback. The session must have been established within the preceding five minutes and remain valid throughout the operation. Linking preserves the account and its role. An identity already linked to another user cannot be linked again.
+
+Account security also lists linked identities and allows their removal. Removal requires the same recent authentication and is refused if the user would have no usable sign-in method. A usable local method requires local login to be enabled, a valid account email and a valid password hash. A linked OIDC identity counts only while an enabled provider has the same issuer. Removing an identity revokes sessions known to have been established through it; unrelated sessions remain active. Historical sessions that do not record an identity cannot be attributed and are not revoked by this operation.
+
+Administrators can inspect linked identities on the Users page and remove them there. The administrator API can also pre-provision an identity with `POST /api/v1/users/{id}/identities`, providing the configured provider ID, its exact immutable issuer-scoped `sub` as `subject`, and `confirm: true`. This requires a recently established administrator session. Verify the subject with the identity provider through a trusted channel: an email address, username, or Entra Object ID is not a substitute for the OIDC subject. The normal provider identity policy and token verification still apply at first sign-in. Identity operations are recorded in the audit log without tokens or raw claims.
+
+Disabling or removing a provider prevents new sign-ins through it, but preserves identities, accounts, permissions, and existing sessions. Add another usable method before removing a provider. Provider aliases may change without changing an identity when its issuer and subject remain the same. Unlinking does not permanently block an external identity: if automatic provisioning is enabled, it may create a new account later. Disable or restrict the identity at the provider or disable automatic provisioning when permanent access blocking is needed.
+
+### Upgrading deployments with multiple replicas
+
+Before enabling identity linking, stop or replace all older replicas so that only versions supporting the transaction purpose are handling authentication. Older binaries do not enforce the new operation binding. Complete the database migration and deploy the upgraded version across all replicas before resuming authentication; users should restart any interrupted sign-in or linking flow. Back up PostgreSQL before upgrading, and account for identity changes made after that backup when planning a rollback.
+
 ## Provider setup walkthroughs
 
 Verify console steps against your provider's current documentation — UIs change frequently.

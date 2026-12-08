@@ -96,7 +96,7 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 	if identity == nil {
 		return nil, fmt.Errorf("identity missing")
 	}
-	if err = st.UpdateIdentityProfile(ctx, identity.ID, nonempty(claims.Email), claims.EmailVerified, nonempty(claims.PreferredUsername)); err != nil {
+	if err = st.UpdateIdentityProfile(ctx, identity.ID, nonempty(claims.Email), claims.EmailVerified, nonempty(claims.PreferredUsername), nonempty(claims.TenantID), nonempty(claims.ObjectID)); err != nil {
 		return nil, err
 	}
 	if err = st.UpdateIdentityLastLogin(ctx, identity.ID); err != nil {

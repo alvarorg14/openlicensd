@@ -18,7 +18,8 @@ import type {
   PolicyListQueryParams,
   Product,
   UpdateLicenseInput,
-  User
+  User,
+  UserIdentity
 } from '~/types'
 
 const buildQuery = (params?: Record<string, string | number | undefined | null>) => {
@@ -153,6 +154,12 @@ export const useApi = () => {
   const listUsers = (params?: ListQueryParams) =>
     authFetch<Paginated<User>>(`/api/v1/users${buildQuery(params as Record<string, string | number | undefined | null>)}`)
 
+  const listUserIdentities = (id: string) =>
+    authFetch<{ identities: UserIdentity[] }>(`/api/v1/users/${id}/identities`)
+
+  const unlinkUserIdentity = (id: string, identityId: string) =>
+    authFetch(`/api/v1/users/${id}/identities/${identityId}`, { method: 'DELETE' })
+
   const createUser = (input: CreateUserInput) =>
     authFetch<User>('/api/v1/users', {
       method: 'POST',
@@ -235,6 +242,8 @@ export const useApi = () => {
     updatePolicy,
     deletePolicy,
     listUsers,
+    listUserIdentities,
+    unlinkUserIdentity,
     createUser,
     updateUser,
     setUserPassword,

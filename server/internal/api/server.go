@@ -138,6 +138,10 @@ func (s *Server) Router(staticHandler http.Handler) http.Handler {
 			r.Get("/auth/me", s.handleMe)
 			r.Post("/auth/logout", s.handleLogout)
 			r.Post("/auth/password", s.handleChangeOwnPassword)
+			r.Get("/auth/identities", s.handleOwnIdentities)
+			r.Post("/auth/identities/{provider}/link", s.handleStartIdentityLink)
+			r.Post("/auth/identities/confirm", s.handleConfirmIdentityLink)
+			r.Delete("/auth/identities/{identity_id}", s.handleUnlinkIdentity)
 
 			r.Group(func(r chi.Router) {
 				r.Use(auth.RequireRole(store.RoleViewer, store.RoleOperator, store.RoleAdmin))
@@ -178,6 +182,9 @@ func (s *Server) Router(staticHandler http.Handler) http.Handler {
 				r.Post("/users", s.handleCreateUser)
 				r.Get("/users", s.handleListUsers)
 				r.Get("/users/{id}", s.handleGetUser)
+				r.Get("/users/{id}/identities", s.handleUserIdentities)
+				r.Post("/users/{id}/identities", s.handleAdminProvisionIdentity)
+				r.Delete("/users/{id}/identities/{identity_id}", s.handleAdminUnlinkIdentity)
 				r.Patch("/users/{id}", s.handleUpdateUser)
 				r.Patch("/users/{id}/password", s.handleSetUserPassword)
 				r.Patch("/users/{id}/disable", s.handleDisableUser)

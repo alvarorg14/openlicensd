@@ -115,6 +115,7 @@ Do not commit version bumps to `main` after each publish.
 12. API response timestamps are RFC3339 strings at second precision (UTC); response DTOs format `time.Time` via `formatRFC3339` in `server/internal/api/time.go`
 13. UI sidebar (collapsible via `UDashboardSidebar`, state persisted in a cookie) shows deployed server version and OIDC profile photo from `GET /api/v1/auth/me` (`server_version`, `picture_url` fields)
 14. OIDC can use a legacy default provider or multiple named providers. Browser-bound encrypted login transactions are stored in PostgreSQL and consumed once; OIDC sessions record the provider alias and identity ID.
+15. Users manage external identities in Account security. Linking uses a recently authenticated session and a browser-bound OIDC flow followed by a same-origin confirmation; unlinking protects the last usable authentication method and revokes sessions made through that identity. Administrators can inspect and manage identities.
 15. Health probes: `GET /healthz` is liveness (no dependency checks); `GET /readyz` is readiness (PostgreSQL ping, 2s timeout). Kubernetes and the Helm chart map liveness/readiness/startup to these paths.
 ```
 

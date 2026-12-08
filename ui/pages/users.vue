@@ -70,9 +70,7 @@
           </template>
 
           <template #auth_provider-cell="{ row }">
-            <UBadge color="neutral" variant="outline" size="sm" class="capitalize">
-              {{ row.original.auth_provider }}
-            </UBadge>
+            <span class="text-sm">{{ authenticationMethods(row.original) }}</span>
           </template>
 
           <template #status-cell="{ row }">
@@ -124,6 +122,32 @@
       icon-bg-class="bg-brand-100 dark:bg-brand-900/40"
       icon-class="text-brand-600 dark:text-brand-400"
       :items="detailsItems"
+    >
+      <template #top>
+        <div v-for="identity in userIdentities[detailsUser?.id ?? ''] ?? []" :key="identity.id" class="space-y-1 text-xs text-muted break-all border-b border-default pb-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-medium text-highlighted">{{ identity.provider_name }} ({{ identity.provider_type }})</span>
+            <UButton size="xs" color="error" variant="ghost" @click="openUnlink(identity)">Remove</UButton>
+          </div>
+          <div>Issuer: {{ identity.issuer }}</div>
+          <div>Subject: {{ identity.subject }}</div>
+          <div v-if="identity.tenant_id">Tenant: {{ identity.tenant_id }}</div>
+          <div v-if="identity.object_id">Object ID: {{ identity.object_id }}</div>
+          <div>Linked: {{ formatDate(identity.created_at) }}</div>
+          <div v-if="identity.last_login_at">Last sign-in: {{ formatDate(identity.last_login_at) }}</div>
+        </div>
+      </template>
+    </DetailsModal>
+
+    <ConfirmModal
+      v-model:open="showUnlinkConfirm"
+      title="Remove authentication method"
+      :description="`Remove ${unlinkTarget?.provider_name ?? 'this identity'}? The provider may still provision a new account later.`"
+      confirm-label="Remove"
+      confirm-color="error"
+      :loading="unlinking"
+      :error="unlinkError"
+      @confirm="confirmUnlink"
     />
 
     <ConfirmModal
@@ -152,13 +176,13 @@
 
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
-import type { DetailItem, User } from '~/types'
+import type { DetailItem, User, UserIdentity } from '~/types'
 
 definePageMeta({
   middleware: ['auth', 'admin']
 })
 
-const { listUsers, deleteUser, disableUser, enableUser } = useApi()
+const { listUsers, listUserIdentities, unlinkUserIdentity, deleteUser, disableUser, enableUser } = useApi()
 const { user: currentUser } = useAuth()
 const { success: toastSuccess } = useAppToast()
 
@@ -178,6 +202,40 @@ const {
 } = usePaginatedList<User>({
   fetcher: (params) => listUsers(params)
 })
+
+const userIdentities = ref<Record<string, UserIdentity[]>>({})
+const identityLoadErrors = ref<Record<string, boolean>>({})
+const showUnlinkConfirm = ref(false)
+const unlinkTarget = ref<UserIdentity | null>(null)
+const unlinkError = ref('')
+const unlinking = ref(false)
+let identityRequest = 0
+watch(items, async (users) => {
+  const currentRequest = ++identityRequest
+  const results = await Promise.all(users.map(async (user) => {
+    try { return { id: user.id, identities: (await listUserIdentities(user.id)).identities, failed: false } }
+    catch { return { id: user.id, identities: [], failed: true } }
+  }))
+  if (currentRequest !== identityRequest) return
+  userIdentities.value = Object.fromEntries(results.map(result => [result.id, result.identities]))
+  identityLoadErrors.value = Object.fromEntries(results.map(result => [result.id, result.failed]))
+}, { immediate: true })
+const authenticationMethods = (user: User) => {
+  if (identityLoadErrors.value[user.id]) return 'Unavailable'
+  const methods = [...(user.has_password ? ['Local'] : []), ...(userIdentities.value[user.id] ?? []).map(identity => identity.provider_name)]
+  return methods.length ? methods.join(', ') : '—'
+}
+const openUnlink = (identity: UserIdentity) => { unlinkTarget.value = identity; unlinkError.value = ''; showUnlinkConfirm.value = true }
+const confirmUnlink = async () => {
+  if (!detailsUser.value || !unlinkTarget.value) return
+  unlinking.value = true
+  try {
+    await unlinkUserIdentity(detailsUser.value.id, unlinkTarget.value.id)
+    userIdentities.value[detailsUser.value.id] = (await listUserIdentities(detailsUser.value.id)).identities
+    showUnlinkConfirm.value = false
+  } catch (err) { unlinkError.value = getApiErrorMessage(err, 'Could not remove identity.') }
+  finally { unlinking.value = false }
+}
 
 const showForm = ref(false)
 const showDetails = ref(false)
@@ -199,7 +257,7 @@ const columns = [
   { accessorKey: 'name', header: 'Name', enableSorting: true },
   { accessorKey: 'email', header: 'Email', enableSorting: true },
   { accessorKey: 'role', header: 'Role', enableSorting: true },
-  { accessorKey: 'auth_provider', header: 'Provider' },
+  { accessorKey: 'auth_provider', header: 'Authentication methods' },
   { accessorKey: 'status', header: 'Status' },
   { accessorKey: 'last_login_at', header: 'Last login', enableSorting: true },
   { id: 'actions', header: '' }
@@ -217,7 +275,7 @@ const detailsItems = computed((): DetailItem[] => {
     { label: 'Email', value: user.email || '—' },
     { label: 'Role', value: user.role },
     { label: 'Status', value: user.disabled_at ? 'Disabled' : 'Active' },
-    { label: 'Auth provider', value: user.auth_provider },
+    { label: 'Authentication methods', value: authenticationMethods(user) },
     { label: 'Last login', value: user.last_login_at ? formatDate(user.last_login_at) : '—' },
     { label: 'Created', value: formatDate(user.created_at) }
   ]

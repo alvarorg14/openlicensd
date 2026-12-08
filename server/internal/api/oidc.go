@@ -33,7 +33,10 @@ type oidcProvider struct {
 	config config.OIDCConfig
 	client *appoidc.Client
 }
-type oidcFlowPayload struct{ Nonce, Verifier, ReturnTo string }
+type oidcFlowPayload struct {
+	Nonce, Verifier, ReturnTo, Purpose, UserID, SessionID string
+	Identity                                              *store.UserIdentity
+}
 
 func (s *Server) providerForRequest(r *http.Request) *oidcProvider {
 	id := chi.URLParam(r, "provider")
@@ -48,44 +51,46 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	state, err := randomToken()
+	url, err := s.startOIDCFlow(w, r, p, oidcFlowPayload{Purpose: "login", ReturnTo: sanitizeReturnTo(r.URL.Query().Get("return_to"))})
 	if err != nil {
 		writeInternalError(w, r, err, "failed to start sso")
 		return
+	}
+	http.Redirect(w, r, url, http.StatusFound)
+}
+
+func (s *Server) startOIDCFlow(w http.ResponseWriter, r *http.Request, p *oidcProvider, flow oidcFlowPayload) (string, error) {
+	state, err := randomToken()
+	if err != nil {
+		return "", err
 	}
 	key, err := randomToken()
 	if err != nil {
-		writeInternalError(w, r, err, "failed to start sso")
-		return
+		return "", err
 	}
-	nonce, err := randomToken()
+	flow.Nonce, err = randomToken()
 	if err != nil {
-		writeInternalError(w, r, err, "failed to start sso")
-		return
+		return "", err
 	}
-	verifier, err := randomToken()
+	flow.Verifier, err = randomToken()
 	if err != nil {
-		writeInternalError(w, r, err, "failed to start sso")
-		return
+		return "", err
 	}
-	payload, err := encryptOIDCFlow(key, state, oidcFlowPayload{Nonce: nonce, Verifier: verifier, ReturnTo: sanitizeReturnTo(r.URL.Query().Get("return_to"))})
+	payload, err := encryptOIDCFlow(key, state, flow)
 	if err != nil {
-		writeInternalError(w, r, err, "failed to start sso")
-		return
+		return "", err
 	}
-	_, err = s.store.DeleteExpiredOIDCTransactions(r.Context())
-	if err != nil {
-		writeInternalError(w, r, err, "failed to start sso")
-		return
+	if _, err = s.store.DeleteExpiredOIDCTransactions(r.Context()); err != nil {
+		return "", err
 	}
-	tx := store.OIDCTransaction{BindingHash: oidcStateHash(key), ProviderID: p.config.ID, Issuer: p.config.IssuerURL, ClientID: p.config.ClientID, RedirectURL: p.config.RedirectURL, Payload: payload, ExpiresAt: time.Now().Add(oidcFlowMaxAge)}
+	tx := store.OIDCTransaction{Purpose: flow.Purpose, BindingHash: oidcStateHash(key), ProviderID: p.config.ID, Issuer: p.config.IssuerURL, ClientID: p.config.ClientID, RedirectURL: p.config.RedirectURL, Payload: payload, ExpiresAt: time.Now().Add(oidcFlowMaxAge)}
 	if err = s.store.CreateOIDCTransaction(r.Context(), oidcStateHash(state), tx); err != nil {
-		writeInternalError(w, r, err, "failed to start sso")
-		return
+		return "", err
 	}
 	setOIDCFlowCookie(w, oidcCookiePrefix+state, key, s.cfg.CookieSecure, int(oidcFlowMaxAge.Seconds()))
-	http.Redirect(w, r, p.client.AuthCodeURL(state, nonce, verifier), http.StatusFound)
+	return p.client.AuthCodeURL(state, flow.Nonce, flow.Verifier), nil
 }
+
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	p := s.providerForRequest(r)
 	if p == nil {
@@ -118,16 +123,24 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		redirectSSOError(w, r, "browser_binding_invalid")
 		return
 	}
+	// Legacy transactions created before purpose was added are ordinary login flows.
+	if payload.Purpose == "" {
+		payload.Purpose = "login"
+	}
+	if payload.Purpose != tx.Purpose || (payload.Purpose != "login" && payload.Purpose != "link") {
+		redirectSSOError(w, r, "transaction_invalid")
+		return
+	}
 	if len(query["iss"]) > 1 || (len(query["iss"]) == 1 && query.Get("iss") != p.config.IssuerURL) || len(query["error"]) > 1 || (len(query["error"]) > 0 && len(query["code"]) > 0) {
-		redirectSSOError(w, r, "callback_invalid")
+		redirectOIDCFlowError(w, r, payload.Purpose, "callback_invalid")
 		return
 	}
 	if len(query["error"]) > 0 {
-		redirectSSOError(w, r, "provider_error")
+		redirectOIDCFlowError(w, r, payload.Purpose, "provider_error")
 		return
 	}
 	if len(query["code"]) != 1 || query.Get("code") == "" {
-		redirectSSOError(w, r, "code_missing")
+		redirectOIDCFlowError(w, r, payload.Purpose, "code_missing")
 		return
 	}
 	claims, err := p.client.Exchange(r.Context(), query.Get("code"), payload.Verifier, payload.Nonce)
@@ -136,19 +149,23 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusGatewayTimeout, "request timeout")
 			return
 		}
-		redirectSSOError(w, r, "exchange_failed")
+		redirectOIDCFlowError(w, r, payload.Purpose, "exchange_failed")
 		return
 	}
 	policy := appoidc.Policy{Type: p.config.ProviderType, IdentityPolicy: p.config.IdentityPolicy, EmailAuthority: p.config.EmailAuthority, Issuer: p.config.IssuerURL, TenantID: p.config.TenantID}
 	if err = policy.Validate(claims); err != nil {
 		if errors.Is(err, appoidc.ErrEmailUnverified) {
-			redirectSSOError(w, r, "email_unverified")
+			redirectOIDCFlowError(w, r, payload.Purpose, "email_unverified")
 		} else {
-			redirectSSOError(w, r, "identity_policy_failed")
+			redirectOIDCFlowError(w, r, payload.Purpose, "identity_policy_failed")
 		}
 		return
 	}
 	claims.ProviderID = p.config.ID
+	if payload.Purpose == "link" {
+		s.completeOIDCLinkCallback(w, r, p, claims, payload)
+		return
+	}
 	user, err := auth.ResolveOIDCUser(r.Context(), s.store, p.config, policy, claims)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -248,6 +265,14 @@ func sanitizeReturnTo(value string) string {
 		return ""
 	}
 	return value
+}
+func redirectOIDCFlowError(w http.ResponseWriter, r *http.Request, purpose, reason string) {
+	if purpose == "link" {
+		logging.FromContext(r.Context()).Warn("oidc link callback failed", slog.String("reason", reason))
+		http.Redirect(w, r, "/account?error=link_failed", http.StatusFound)
+		return
+	}
+	redirectSSOError(w, r, reason)
 }
 func redirectSSOError(w http.ResponseWriter, r *http.Request, reason string) {
 	logging.FromContext(r.Context()).Warn("oidc callback failed", slog.String("reason", reason))
