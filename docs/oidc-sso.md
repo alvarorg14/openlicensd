@@ -56,7 +56,7 @@ Examples:
 | `OPENLICENSD_OIDC_SCOPES` | `openid,profile,email` | No | Comma-separated scopes |
 | `OPENLICENSD_OIDC_DEFAULT_ROLE` | `viewer` | No | Role for newly provisioned users (`admin`, `operator`, or `viewer`) |
 | `OPENLICENSD_OIDC_PROVIDER_NAME` | `SSO` | No | Button label on the login page |
-| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Google-authoritative emails that receive `admin` on **first** SSO login |
+| `OPENLICENSD_OIDC_ADMIN_EMAILS` | — | No | Authoritative verified emails that receive `admin` on **first** SSO login |
 | `OPENLICENSD_LOCAL_LOGIN_ENABLED` | `true` | No | Allow email/password login (`false` for SSO-only) |
 
 At least one of `OPENLICENSD_OIDC_ENABLED` or `OPENLICENSD_LOCAL_LOGIN_ENABLED` must be true.
@@ -76,13 +76,13 @@ OPENLICENSD_OIDC_ADMIN_EMAILS=admin@example.com
 
 ## User provisioning and roles
 
-On each successful SSO login, OpenLicensd verifies the ID token `email_verified` claim is `true` before provisioning. Missing or false values fail the login — unverified IdP emails cannot create users, mint admins, or link to existing accounts.
+The default `verified_email` policy requires a verified email. The opt-in `trusted_issuer` policy accepts a missing verification claim only for a tenant-specific Entra provider; an explicitly false, null or malformed verification claim is rejected.
 
-After verification, OpenLicensd looks up the validated `(issuer, subject)` identity. If it does not exist, a new account is created with the configured default role. An existing account with the same email is a conflict, not an automatic link.
+After verification, OpenLicensd looks up the validated `(issuer, subject)` identity. If it does not exist, a new account is created with the configured default role. An existing account with the same email is a conflict unless the operator explicitly enables automatic linking for an authoritative verified email and the account is an enabled local account without another identity. Entra email is never authoritative for this purpose.
 
-**Roles are managed locally.** On account creation, `OPENLICENSD_OIDC_ADMIN_EMAILS` grants admin only for authoritative Google Gmail or hosted Workspace addresses. Existing roles are not changed on login. A provider-verified email alone does not establish authority for linking or administrative privileges.
+**Roles are managed locally.** On account creation, `OPENLICENSD_OIDC_ADMIN_EMAILS` grants admin only for authoritative addresses according to the configured email authority. Existing roles are not changed on login. A provider-verified email alone does not establish authority for linking or administrative privileges. `provider_verified` is an explicit operator declaration that the provider authoritatively manages its users’ email addresses; use it only when that trust is justified. Google authority applies to Gmail addresses and hosted Workspace addresses with a matching `hd`.
 
-On login, OpenLicensd syncs the display name and, when present, the OIDC `picture` claim. Account email is updated only when Google is authoritative for the address. The `profile` scope is required for providers such as Google that include `picture` in the ID token.
+On login, OpenLicensd syncs the display name and, when present, the OIDC `picture` claim. Existing account emails are preserved, including emails set by administrators. The `profile` scope is required for providers such as Google that include `picture` in the ID token.
 
 For recovery, retain a local administrator. SSO-only setups must ensure an administrator can be provisioned under these rules without colliding with an existing local account.
 
@@ -113,7 +113,46 @@ Google does not expose group membership in standard OIDC claims, so OpenLicensd 
 2. Name the app, select supported account types, and set **Redirect URI** to **Web** with `https://<your-host>/api/v1/auth/oidc/callback`.
 3. After creation, copy the **Application (client) ID** and **Directory (tenant) ID**.
 4. Go to **Certificates & secrets** → **New client secret**. Copy the secret value.
-5. Under **Token configuration**, ensure `email` is available (often included by default with `openid profile email` scopes).
+5. Request `openid,profile,email`. Email is optional; Entra may omit `email_verified` even when it supplies an email.
+6. Configure a tenant-specific v2 issuer and the following settings (no Microsoft Graph is required):
+
+```bash
+OPENLICENSD_OIDC_PROVIDER_TYPE=entra
+OPENLICENSD_OIDC_ISSUER_URL=https://login.microsoftonline.com/<tenant-id>/v2.0
+OPENLICENSD_OIDC_TENANT_ID=<tenant-id>
+OPENLICENSD_OIDC_IDENTITY_POLICY=trusted_issuer
+OPENLICENSD_OIDC_EMAIL_AUTHORITY=none
+OPENLICENSD_OIDC_AUTO_PROVISION=true
+OPENLICENSD_OIDC_DEFAULT_ROLE=viewer
+OPENLICENSD_OIDC_ADMIN_OBJECT_IDS=<administrator-object-id>
+```
+
+Find a user's Object ID in Entra's user details. Alternatively configure exact, case-sensitive `OPENLICENSD_OIDC_ADMIN_SUBJECTS`. Selectors apply only at first account creation; existing roles remain locally managed. Do not configure administrator emails for Entra. Retain a separate local administrator for recovery. A tenant-specific issuer can include guest users: use Enterprise Application assignment requirements and app-role assignments to restrict access. `common`, `organizations`, `consumers`, and personal Microsoft accounts are not supported.
+
+The Helm equivalent keeps the client secret in a Secret (or an existing ExternalSecret):
+
+```yaml
+config:
+  oidc:
+    enabled: true
+    providerName: Microsoft
+    providerType: entra
+    issuerUrl: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+    tenantId: "<tenant-id>"
+    clientId: "<client-id>"
+    redirectUrl: "https://licenses.example.com/api/v1/auth/oidc/callback"
+    identityPolicy: trusted_issuer
+    emailAuthority: none
+    autoProvision: true
+    autoLinkByEmail: false
+    defaultRole: viewer
+    adminObjectIds: "<administrator-object-id>"
+secret:
+  data:
+    oidcClientSecret: "<client-secret>"
+```
+
+Entra email claims are observed metadata, not trusted account email or proof of ownership. A matching existing account blocks automatic provisioning until the conflict is resolved. An administrator may establish an account email before enabling a local password. Switching from Google does not remap its historical identities; simultaneous providers and explicit linking are later phases. Real Entra login validation is required before release.
 
 ### Keycloak
 
@@ -178,7 +217,7 @@ For `secret.mode: existing` or `externalSecrets`, ensure the Secret contains `OP
 | Session not set after SSO | `OPENLICENSD_COOKIE_SECURE=true` over plain HTTP | Use HTTPS in production, or set `OPENLICENSD_COOKIE_SECURE=false` for local HTTP only |
 | `invalid id token` / clock errors | Server clock skew | Sync NTP on the OpenLicensd host |
 | User created but wrong role | Default role or admin email list | Adjust `OPENLICENSD_OIDC_DEFAULT_ROLE` or `OPENLICENSD_OIDC_ADMIN_EMAILS`; change role in Users UI |
-| Locked out with SSO-only | No admin provisioned | Temporarily re-enable local login; admin email selectors require a Google-authoritative address |
+| Locked out with SSO-only | No admin provisioned | Temporarily re-enable local login; admin email selectors require an authoritative verified email |
 
 Callback failures log `oidc callback failed` with a `reason` attribute (`provider_error`, `state_missing`, `state_mismatch`, `nonce_missing`, `verifier_missing`, `code_missing`, `exchange_failed`, `email_unverified`, `user_resolution_failed`, `session_creation_failed`). The underlying error is not logged for `exchange_failed`, `email_unverified`, `user_resolution_failed`, or `session_creation_failed` — only the reason code.
 
@@ -186,7 +225,7 @@ For a full symptom table and log message reference, see [troubleshooting.md](tro
 
 ## Security notes
 
-- OpenLicensd requires `email_verified=true` in the ID token before linking or creating users. Configure your IdP to verify email addresses (for example, enable Keycloak's **Verify Email** required action). Microsoft Entra ID may omit this claim and is not supported when it does.
+- Generic and Google providers require `email_verified=true`; only explicitly configured tenant-specific Entra may omit it.
 - Store `OPENLICENSD_OIDC_CLIENT_SECRET` in a secrets manager or Kubernetes Secret — never commit it to version control.
 - PKCE (`S256`) is used for the authorization code flow even with a confidential client.
 - OIDC flow cookies (`state`, `nonce`, PKCE verifier) are short-lived, `httpOnly`, and `SameSite=Lax` so they survive the cross-site redirect from the IdP.
@@ -201,4 +240,6 @@ OIDC identities are stored separately from users and identified by the validated
 
 The backfill runs transactionally once and logs `legacy oidc identity migration completed` with the issuer and count. Verify existing user IDs, roles and login, then remove the setting. If identities are pending without a historical issuer, or migration fails, OIDC is disabled and local login remains available. If local login is disabled, startup fails with recovery instructions. Configure a local recovery administrator before upgrading where possible. Missing subjects or ownership conflicts require administrator repair. Back up before repair; never reassign identities by email. The migration setting can be supplied even when OIDC is disabled.
 
-Automatic email-based linking is disabled. A new identity whose email already belongs to an account cannot sign in until an administrator resolves the collision. Administrator email selectors and account email updates require an authoritative Google Gmail or hosted Workspace claim; verified email from other providers alone does not establish authority. Existing issuer-migrated users retain their roles. Rollback requires restoring a pre-upgrade backup or a separately validated compatibility migration; restoration can lose changes made since the backup.
+Automatic email-based linking is disabled by default. When explicitly enabled it requires a verified, authoritative email and an enabled local account with no external identity. Entra cannot use email linking or email administrator selectors. Existing issuer-migrated users retain their roles. Rollback requires restoring a pre-upgrade backup or a separately validated compatibility migration; restoration can lose changes made since the backup.
+
+Migration `017_nullable_user_email.sql` allows OIDC-only accounts without an account email and requires an email for password-backed accounts. Back up PostgreSQL before upgrading; rolling back to a version that requires email needs a validated compatibility migration or database restore and may lose post-backup changes.

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type HarborConfig struct {
@@ -22,16 +24,19 @@ type HarborConfig struct {
 }
 
 type OIDCConfig struct {
-	LegacyIssuer string
-	Enabled      bool
-	IssuerURL    string
-	ClientID     string
-	ClientSecret string
-	RedirectURL  string
-	Scopes       []string
-	DefaultRole  string
-	ProviderName string
-	AdminEmails  []string
+	ProviderType, IdentityPolicy, EmailAuthority, TenantID string
+	AdminSubjects, AdminObjectIDs                          []string
+	AutoProvision, AutoLinkByEmail                         bool
+	LegacyIssuer                                           string
+	Enabled                                                bool
+	IssuerURL                                              string
+	ClientID                                               string
+	ClientSecret                                           string
+	RedirectURL                                            string
+	Scopes                                                 []string
+	DefaultRole                                            string
+	ProviderName                                           string
+	AdminEmails                                            []string
 }
 
 type BootstrapAdminConfig struct {
@@ -151,16 +156,24 @@ func Load() (*Config, error) {
 			Debug:              env.boolEnv("OPENLICENSD_HARBOR_DEBUG", false),
 		},
 		OIDC: OIDCConfig{
-			Enabled:      env.boolEnv("OPENLICENSD_OIDC_ENABLED", false),
-			LegacyIssuer: os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
-			IssuerURL:    os.Getenv("OPENLICENSD_OIDC_ISSUER_URL"),
-			ClientID:     os.Getenv("OPENLICENSD_OIDC_CLIENT_ID"),
-			ClientSecret: os.Getenv("OPENLICENSD_OIDC_CLIENT_SECRET"),
-			RedirectURL:  os.Getenv("OPENLICENSD_OIDC_REDIRECT_URL"),
-			Scopes:       parseOIDCScopes(os.Getenv("OPENLICENSD_OIDC_SCOPES")),
-			DefaultRole:  getEnv("OPENLICENSD_OIDC_DEFAULT_ROLE", "viewer"),
-			ProviderName: getEnv("OPENLICENSD_OIDC_PROVIDER_NAME", "SSO"),
-			AdminEmails:  parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS")),
+			Enabled:         env.boolEnv("OPENLICENSD_OIDC_ENABLED", false),
+			ProviderType:    getEnv("OPENLICENSD_OIDC_PROVIDER_TYPE", "generic"),
+			IdentityPolicy:  getEnv("OPENLICENSD_OIDC_IDENTITY_POLICY", "verified_email"),
+			EmailAuthority:  os.Getenv("OPENLICENSD_OIDC_EMAIL_AUTHORITY"),
+			TenantID:        os.Getenv("OPENLICENSD_OIDC_TENANT_ID"),
+			AdminSubjects:   parseCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_SUBJECTS")),
+			AdminObjectIDs:  parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_OBJECT_IDS")),
+			AutoProvision:   env.boolEnv("OPENLICENSD_OIDC_AUTO_PROVISION", true),
+			AutoLinkByEmail: env.boolEnv("OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL", false),
+			LegacyIssuer:    os.Getenv("OPENLICENSD_OIDC_LEGACY_ISSUER"),
+			IssuerURL:       os.Getenv("OPENLICENSD_OIDC_ISSUER_URL"),
+			ClientID:        os.Getenv("OPENLICENSD_OIDC_CLIENT_ID"),
+			ClientSecret:    os.Getenv("OPENLICENSD_OIDC_CLIENT_SECRET"),
+			RedirectURL:     os.Getenv("OPENLICENSD_OIDC_REDIRECT_URL"),
+			Scopes:          parseOIDCScopes(os.Getenv("OPENLICENSD_OIDC_SCOPES")),
+			DefaultRole:     getEnv("OPENLICENSD_OIDC_DEFAULT_ROLE", "viewer"),
+			ProviderName:    getEnv("OPENLICENSD_OIDC_PROVIDER_NAME", "SSO"),
+			AdminEmails:     parseLowerCSV(os.Getenv("OPENLICENSD_OIDC_ADMIN_EMAILS")),
 		},
 	}
 
@@ -211,6 +224,12 @@ func Load() (*Config, error) {
 
 	if err := cfg.Harbor.validate(); err != nil {
 		return nil, err
+	}
+	if cfg.OIDC.EmailAuthority == "" {
+		cfg.OIDC.EmailAuthority = "none"
+		if cfg.OIDC.IssuerURL == "https://accounts.google.com" {
+			cfg.OIDC.EmailAuthority = "google"
+		}
 	}
 	if err := cfg.OIDC.validate(); err != nil {
 		return nil, err
@@ -389,6 +408,42 @@ func (o OIDCConfig) validate() error {
 		return nil
 	}
 
+	if o.ProviderType != "generic" && o.ProviderType != "google" && o.ProviderType != "entra" {
+		return fmt.Errorf("invalid OIDC provider type")
+	}
+	if o.IdentityPolicy != "verified_email" && o.IdentityPolicy != "trusted_issuer" {
+		return fmt.Errorf("invalid OIDC identity policy")
+	}
+	if o.EmailAuthority != "none" && o.EmailAuthority != "google" && o.EmailAuthority != "provider_verified" {
+		return fmt.Errorf("invalid OIDC email authority")
+	}
+	if o.IdentityPolicy == "trusted_issuer" && (o.ProviderType != "entra" || o.DefaultRole == "admin") {
+		return fmt.Errorf("trusted_issuer requires Entra and a non-admin default role")
+	}
+	if o.EmailAuthority == "google" && o.IssuerURL != "https://accounts.google.com" {
+		return fmt.Errorf("google email authority requires Google issuer")
+	}
+	if o.ProviderType == "google" && o.IssuerURL != "https://accounts.google.com" {
+		return fmt.Errorf("google provider requires Google issuer")
+	}
+	if o.ProviderType == "entra" {
+		tenant, err := uuid.Parse(o.TenantID)
+		if err != nil || tenant == uuid.Nil || tenant.String() != o.TenantID || o.TenantID == "9188040d-6c67-4c5b-b112-36a304b66dad" || o.IssuerURL != "https://login.microsoftonline.com/"+o.TenantID+"/v2.0" {
+			return fmt.Errorf("entra requires a tenant-specific issuer and valid tenant ID")
+		}
+		if o.EmailAuthority != "none" || len(o.AdminEmails) > 0 {
+			return fmt.Errorf("entra cannot use email authority or admin email selectors")
+		}
+	}
+	for _, id := range o.AdminObjectIDs {
+		parsed, err := uuid.Parse(id)
+		if o.ProviderType != "entra" || err != nil || parsed == uuid.Nil || parsed.String() != id {
+			return fmt.Errorf("invalid Entra administrator object ID")
+		}
+	}
+	if o.AutoLinkByEmail && o.EmailAuthority == "none" {
+		return fmt.Errorf("automatic email linking requires email authority")
+	}
 	if o.IssuerURL == "" {
 		return fmt.Errorf("OPENLICENSD_OIDC_ISSUER_URL is required when OPENLICENSD_OIDC_ENABLED is true")
 	}

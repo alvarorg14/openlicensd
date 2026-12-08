@@ -55,6 +55,14 @@ data:
   OPENLICENSD_OIDC_ENABLED: {{ .Values.config.oidc.enabled | quote }}
   OPENLICENSD_OIDC_LEGACY_ISSUER: {{ .Values.config.oidc.legacyIssuer | quote }}
   {{- if .Values.config.oidc.enabled }}
+  OPENLICENSD_OIDC_PROVIDER_TYPE: {{ .Values.config.oidc.providerType | quote }}
+  OPENLICENSD_OIDC_IDENTITY_POLICY: {{ .Values.config.oidc.identityPolicy | quote }}
+  OPENLICENSD_OIDC_EMAIL_AUTHORITY: {{ .Values.config.oidc.emailAuthority | quote }}
+  OPENLICENSD_OIDC_TENANT_ID: {{ .Values.config.oidc.tenantId | quote }}
+  OPENLICENSD_OIDC_AUTO_PROVISION: {{ .Values.config.oidc.autoProvision | quote }}
+  OPENLICENSD_OIDC_AUTO_LINK_BY_EMAIL: {{ .Values.config.oidc.autoLinkByEmail | quote }}
+  OPENLICENSD_OIDC_ADMIN_SUBJECTS: {{ .Values.config.oidc.adminSubjects | quote }}
+  OPENLICENSD_OIDC_ADMIN_OBJECT_IDS: {{ .Values.config.oidc.adminObjectIds | quote }}
   OPENLICENSD_OIDC_ISSUER_URL: {{ required "config.oidc.issuerUrl is required when config.oidc.enabled is true" .Values.config.oidc.issuerUrl | quote }}
   OPENLICENSD_OIDC_CLIENT_ID: {{ required "config.oidc.clientId is required when config.oidc.enabled is true" .Values.config.oidc.clientId | quote }}
   OPENLICENSD_OIDC_REDIRECT_URL: {{ required "config.oidc.redirectUrl is required when config.oidc.enabled is true" .Values.config.oidc.redirectUrl | quote }}

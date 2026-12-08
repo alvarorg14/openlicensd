@@ -118,7 +118,7 @@ func TestAuditEventListRequiresAdmin(t *testing.T) {
 	handler := env.Handler
 	adminCookies := login(t, handler, env.Email, env.Password)
 
-	viewerEmail := fmt.Sprintf("audit-viewer-%d", time.Now().UnixNano())
+	viewerEmail := fmt.Sprintf("audit-viewer-%d@example.com", time.Now().UnixNano())
 	createViewer := doJSON(t, handler, http.MethodPost, "/api/v1/users", map[string]any{
 		"email":    viewerEmail,
 		"name":     "Viewer",

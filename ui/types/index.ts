@@ -4,7 +4,7 @@ export type UserRole = 'admin' | 'operator' | 'viewer'
 
 export interface AuthUser {
   id: string
-  email: string
+  email: string | null
   name: string
   role: UserRole
   auth_provider: string
@@ -19,7 +19,7 @@ export interface MeResponse extends AuthUser {
 
 export interface User {
   id: string
-  email: string
+  email: string | null
   name: string
   role: UserRole
   auth_provider: string

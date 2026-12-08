@@ -6,13 +6,13 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/alvarorg14/openlicensd/server/internal/auth"
 	"github.com/alvarorg14/openlicensd/server/internal/logging"
 	appoidc "github.com/alvarorg14/openlicensd/server/internal/oidc"
 	"github.com/alvarorg14/openlicensd/server/internal/store"
@@ -115,7 +115,16 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.resolveOIDCUser(r, claims)
+	policy := appoidc.Policy{Type: s.cfg.OIDC.ProviderType, IdentityPolicy: s.cfg.OIDC.IdentityPolicy, EmailAuthority: s.cfg.OIDC.EmailAuthority, Issuer: s.cfg.OIDC.IssuerURL, TenantID: s.cfg.OIDC.TenantID}
+	if err := policy.Validate(claims); err != nil {
+		if errors.Is(err, appoidc.ErrEmailUnverified) {
+			redirectSSOError(w, r, "email_unverified")
+		} else {
+			redirectSSOError(w, r, "identity_policy_failed")
+		}
+		return
+	}
+	user, err := auth.ResolveOIDCUser(r.Context(), s.store, s.cfg.OIDC, policy, claims)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeError(w, http.StatusGatewayTimeout, "request timeout")
@@ -155,77 +164,6 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, returnTo, http.StatusFound)
-}
-
-func (s *Server) resolveOIDCUser(r *http.Request, claims *appoidc.Claims) (*store.User, error) {
-	ctx := r.Context()
-
-	if claims.Issuer == "" || claims.Subject == "" {
-		return nil, fmt.Errorf("missing issuer or subject")
-	}
-	identity, err := s.store.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
-	if err != nil {
-		return nil, err
-	}
-	var user *store.User
-	if identity != nil {
-		user, err = s.store.GetUserByID(ctx, identity.UserID)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		role := store.Role(s.cfg.OIDC.DefaultRole)
-		if claims.EmailAuthoritative && s.cfg.OIDC.IsAdminEmail(claims.Email) {
-			role = store.RoleAdmin
-		}
-		user, err = s.store.CreateUserWithIdentity(ctx, claims.Email, claims.Name, role, claims.Issuer, claims.Subject)
-		if err != nil {
-			// A concurrent login may have created this same identity. Never resolve by email.
-			identity, lookupErr := s.store.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
-			if lookupErr != nil {
-				return nil, lookupErr
-			}
-			if identity == nil {
-				return nil, err
-			}
-			user, err = s.store.GetUserByID(ctx, identity.UserID)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	if user == nil {
-		return nil, fmt.Errorf("identity user not found")
-	}
-
-	if user.DisabledAt != nil {
-		return nil, fmt.Errorf("user is disabled")
-	}
-
-	email := user.Email
-	if claims.EmailAuthoritative {
-		email = claims.Email
-	}
-	user, err = s.store.SyncUserProfile(ctx, user.ID, email, claims.Name, pictureURLPtr(claims.Picture))
-	if err != nil {
-		return nil, err
-	}
-
-	identity, err = s.store.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
-	if err != nil {
-		return nil, err
-	}
-	if identity == nil {
-		return nil, fmt.Errorf("identity not found")
-	}
-	verified := true
-	if err = s.store.UpdateIdentityProfile(ctx, identity.ID, &claims.Email, &verified, nil); err != nil {
-		return nil, err
-	}
-	if err = s.store.UpdateIdentityLastLogin(ctx, identity.ID); err != nil {
-		return nil, err
-	}
-	return user, nil
 }
 
 func setOIDCFlowCookie(w http.ResponseWriter, name, value string, secure bool) {
@@ -283,11 +221,4 @@ func randomToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
-}
-
-func pictureURLPtr(picture string) *string {
-	if picture == "" {
-		return nil
-	}
-	return &picture
 }

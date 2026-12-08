@@ -39,7 +39,7 @@ type User struct {
 }
 
 const userColumns = `
-	id, email, name, password_hash, role, auth_provider, external_id, picture_url,
+	id, COALESCE(email, '') AS email, name, password_hash, role, auth_provider, external_id, picture_url,
 	disabled_at, failed_login_attempts, locked_until, last_login_at, created_at, updated_at
 `
 
@@ -181,7 +181,7 @@ func (s *Store) LinkUserToProvider(ctx context.Context, id uuid.UUID, authProvid
 func (s *Store) SyncUserProfile(ctx context.Context, id uuid.UUID, email, name string, pictureURL *string) (*User, error) {
 	const q = `
 		UPDATE users
-		SET email = $2, name = $3, picture_url = COALESCE($4, picture_url), updated_at = NOW()
+		SET email = NULLIF($2, ''), name = $3, picture_url = COALESCE($4, picture_url), updated_at = NOW()
 		WHERE id = $1
 		RETURNING ` + userColumns
 
@@ -191,6 +191,18 @@ func (s *Store) SyncUserProfile(ctx context.Context, id uuid.UUID, email, name s
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
+		return nil, mapInsertError(err)
+	}
+	return u, nil
+}
+
+// SyncOIDCProfile updates display fields without changing the account email.
+func (s *Store) SyncOIDCProfile(ctx context.Context, id uuid.UUID, name string, pictureURL *string) (*User, error) {
+	u, err := scanUser(s.pool.QueryRow(ctx, `UPDATE users SET name=$2,picture_url=COALESCE($3,picture_url),updated_at=NOW() WHERE id=$1 RETURNING `+userColumns, id, name, pictureURL))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, mapInsertError(err)
 	}
 	return u, nil
@@ -252,7 +264,7 @@ func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, email, name string
 func (s *Store) updateUser(ctx context.Context, q querier, id uuid.UUID, email, name string, role Role) (*User, error) {
 	const query = `
 		UPDATE users
-		SET email = $2, name = $3, role = $4, updated_at = NOW()
+		SET email = NULLIF($2, ''), name = $3, role = $4, updated_at = NOW()
 		WHERE id = $1
 		RETURNING ` + userColumns
 

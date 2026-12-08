@@ -14,7 +14,7 @@
           <UInput v-model="form.name" placeholder="e.g. Jane Smith" />
         </UFormField>
 
-        <UFormField label="Email" name="email" required>
+        <UFormField label="Email" name="email" :required="!user">
           <UInput v-model="form.email" type="email" placeholder="e.g. jane@example.com" />
         </UFormField>
 
@@ -83,7 +83,7 @@ watch(open, (value) => {
   }
   if (props.user) {
     form.name = props.user.name
-    form.email = props.user.email
+    form.email = props.user.email ?? ''
     form.password = ''
     form.role = props.user.role
   } else {
@@ -100,7 +100,7 @@ const onSubmit = async () => {
     error.value = 'Name is required'
     return
   }
-  if (!form.email.trim()) {
+  if (!form.email.trim() && !props.user) {
     error.value = 'Email is required'
     return
   }

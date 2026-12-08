@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/mail"
+	"strings"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
 )
@@ -21,10 +23,19 @@ func BootstrapAdmin(ctx context.Context, st *Store, cfg *config.Config) error {
 		return nil
 	}
 
+	if !cfg.LocalLoginEnabled && cfg.OIDC.Enabled && cfg.OIDC.AutoProvision && cfg.OIDC.ProviderType == "entra" && cfg.OIDC.IdentityPolicy == "trusted_issuer" && (len(cfg.OIDC.AdminSubjects) > 0 || len(cfg.OIDC.AdminObjectIDs) > 0) {
+		slog.Default().Info("awaiting first OIDC administrator")
+		return nil
+	}
 	if cfg.BootstrapAdmin.Email == "" || cfg.BootstrapAdmin.PasswordHash == "" {
 		return fmt.Errorf("no users exist: set OPENLICENSD_BOOTSTRAP_ADMIN_EMAIL and OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH to seed the first admin (generate hash with: make hash-password PASSWORD=yourpassword)")
 	}
 
+	email := strings.TrimSpace(cfg.BootstrapAdmin.Email)
+	parsed, parseErr := mail.ParseAddress(email)
+	if parseErr != nil || parsed.Name != "" || parsed.Address != email {
+		return fmt.Errorf("bootstrap administrator requires a valid email address")
+	}
 	conn, err := st.pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire connection: %w", err)

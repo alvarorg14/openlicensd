@@ -39,6 +39,14 @@ func TestLegacyOIDCMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	// An empty installation can bootstrap its first administrator through Entra.
+	ssoOnly := &config.Config{LocalLoginEnabled: false, OIDC: config.OIDCConfig{Enabled: true, AutoProvision: true, ProviderType: "entra", IdentityPolicy: "trusted_issuer", AdminObjectIDs: []string{"00000000-0000-4000-8000-000000000001"}}}
+	if err := store.BootstrapAdmin(ctx, st, ssoOnly); err != nil {
+		t.Fatalf("SSO-only bootstrap: %v", err)
+	}
+	if count, err := st.CountUsers(ctx); err != nil || count != 0 {
+		t.Fatalf("bootstrap count=%d err=%v", count, err)
+	}
 	subject := "legacy-subject"
 	hash := "existing-hash"
 	user, err := st.CreateUser(ctx, "legacy@example.com", "Legacy", &hash, store.RoleOperator, store.AuthProviderOIDC, &subject)
