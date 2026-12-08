@@ -1,0 +1,69 @@
+package store_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/alvarorg14/openlicensd/server/internal/store"
+	"github.com/google/uuid"
+)
+
+func TestOIDCTransactionBindingExpiryAndConsumption(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	hash := uuid.NewString()
+	tx := store.OIDCTransaction{BindingHash: "browser", ProviderID: "google", Issuer: "https://issuer.example", ClientID: "client", RedirectURL: "https://app.example/callback", Payload: []byte("ciphertext"), ExpiresAt: time.Now().Add(time.Minute)}
+	if err := st.CreateOIDCTransaction(ctx, hash, tx); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][5]string{{"wrong", "google", tx.Issuer, tx.ClientID, tx.RedirectURL}, {"browser", "other", tx.Issuer, tx.ClientID, tx.RedirectURL}, {"browser", "google", tx.Issuer, "other", tx.RedirectURL}, {"browser", "google", tx.Issuer, tx.ClientID, "https://other.example/callback"}} {
+		got, err := st.ConsumeOIDCTransaction(ctx, hash, args[0], args[1], args[2], args[3], args[4])
+		if err != nil || got != nil {
+			t.Fatalf("mismatch accepted: %+v %v", got, err)
+		}
+	}
+	const workers = 6
+	var wg sync.WaitGroup
+	results := make(chan *store.OIDCTransaction, workers)
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := st.ConsumeOIDCTransaction(ctx, hash, "browser", "google", tx.Issuer, tx.ClientID, tx.RedirectURL)
+			results <- got
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := 0
+	for got := range results {
+		if got != nil {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("consumed %d times", count)
+	}
+	expired := uuid.NewString()
+	tx.ExpiresAt = time.Now().Add(-time.Minute)
+	if err := st.CreateOIDCTransaction(ctx, expired, tx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ConsumeOIDCTransaction(ctx, expired, "browser", "google", tx.Issuer, tx.ClientID, tx.RedirectURL)
+	if err != nil || got != nil {
+		t.Fatalf("expired transaction accepted: %+v %v", got, err)
+	}
+	if _, err = st.DeleteExpiredOIDCTransactions(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

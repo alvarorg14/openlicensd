@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -23,15 +24,16 @@ import (
 )
 
 type Server struct {
-	cfg      *config.Config
-	auth     *auth.Service
-	store    *store.Store
-	harbor   *harbor.Client
-	oidc     *appoidc.Client
-	limiter  ratelimit.Limiter
-	clientIP *clientip.Resolver
-	logger   *slog.Logger
-	metrics  *appmetrics.Metrics
+	cfg           *config.Config
+	auth          *auth.Service
+	store         *store.Store
+	harbor        *harbor.Client
+	oidcProviders map[string]*oidcProvider
+	oidcOrder     []string
+	limiter       ratelimit.Limiter
+	clientIP      *clientip.Resolver
+	logger        *slog.Logger
+	metrics       *appmetrics.Metrics
 }
 
 func New(ctx context.Context, cfg *config.Config, st *store.Store, logger *slog.Logger) (*Server, error) {
@@ -51,9 +53,9 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, logger *slog.
 	}
 
 	srv := &Server{
-		cfg:      cfg,
-		auth:     auth.NewService(st, sessionTTL, cfg.CookieSecure, logger),
-		store:    st,
+		cfg:   cfg,
+		auth:  auth.NewService(st, sessionTTL, cfg.CookieSecure, logger),
+		store: st,
 		limiter: ratelimit.New(cfg.RateLimit, ratelimit.Deps{
 			Buckets: st,
 			Logger:  logger,
@@ -79,18 +81,14 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, logger *slog.
 		srv.harbor = client
 	}
 
-	if cfg.OIDC.Enabled {
-		client, err := appoidc.New(ctx, appoidc.Config{
-			IssuerURL:    cfg.OIDC.IssuerURL,
-			ClientID:     cfg.OIDC.ClientID,
-			ClientSecret: cfg.OIDC.ClientSecret,
-			RedirectURL:  cfg.OIDC.RedirectURL,
-			Scopes:       cfg.OIDC.Scopes,
-		})
+	srv.oidcProviders = make(map[string]*oidcProvider)
+	for _, providerCfg := range cfg.OIDC.EffectiveProviders() {
+		client, err := appoidc.New(ctx, appoidc.Config{IssuerURL: providerCfg.IssuerURL, ClientID: providerCfg.ClientID, ClientSecret: providerCfg.ClientSecret, RedirectURL: providerCfg.RedirectURL, Scopes: providerCfg.Scopes})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("initialize OIDC provider %q: %w", providerCfg.ID, err)
 		}
-		srv.oidc = client
+		srv.oidcProviders[providerCfg.ID] = &oidcProvider{config: providerCfg, client: client}
+		srv.oidcOrder = append(srv.oidcOrder, providerCfg.ID)
 	}
 
 	return srv, nil
@@ -119,6 +117,8 @@ func (s *Server) Router(staticHandler http.Handler) http.Handler {
 			if s.cfg.OIDC.Enabled {
 				r.Get("/auth/oidc/login", s.handleOIDCLogin)
 				r.Get("/auth/oidc/callback", s.handleOIDCCallback)
+				r.Get("/auth/oidc/{provider}/login", s.handleOIDCLogin)
+				r.Get("/auth/oidc/{provider}/callback", s.handleOIDCCallback)
 			}
 		})
 		r.Get("/auth/providers", s.handleAuthProviders)

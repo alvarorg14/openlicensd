@@ -30,7 +30,7 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 				return nil, err
 			}
 		}
-		identityData := store.UserIdentity{Issuer: claims.Issuer, Subject: claims.Subject, Email: nonempty(claims.Email), EmailVerified: claims.EmailVerified, PreferredUsername: nonempty(claims.PreferredUsername), TenantID: nonempty(claims.TenantID), ObjectID: nonempty(claims.ObjectID)}
+		identityData := store.UserIdentity{ProviderID: cfg.ID, Issuer: claims.Issuer, Subject: claims.Subject, Email: nonempty(claims.Email), EmailVerified: claims.EmailVerified, PreferredUsername: nonempty(claims.PreferredUsername), TenantID: nonempty(claims.TenantID), ObjectID: nonempty(claims.ObjectID)}
 		if existing != nil {
 			if !cfg.AutoLinkByEmail || !policy.CanTrustEmail(claims) {
 				return nil, fmt.Errorf("account linking required")

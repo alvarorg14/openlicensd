@@ -159,6 +159,8 @@ func TestOpenAPIContract(t *testing.T) {
 	requireStatus(t, suite.check("listAuthProviders", http.MethodGet, "/api/v1/auth/providers", nil, nil, ""), http.StatusOK)
 	requireStatus(t, suite.check("oidcLogin", http.MethodGet, "/api/v1/auth/oidc/login", nil, nil, ""), http.StatusNotFound)
 	requireStatus(t, suite.check("oidcCallback", http.MethodGet, "/api/v1/auth/oidc/callback", nil, nil, ""), http.StatusNotFound)
+	requireStatus(t, suite.check("oidcProviderLogin", http.MethodGet, "/api/v1/auth/oidc/unknown/login", nil, nil, ""), http.StatusNotFound)
+	requireStatus(t, suite.check("oidcProviderCallback", http.MethodGet, "/api/v1/auth/oidc/unknown/callback", nil, nil, ""), http.StatusNotFound)
 
 	loginEx := suite.check("login", http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"email":    env.Email,

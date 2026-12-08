@@ -10,20 +10,22 @@ import (
 )
 
 type Session struct {
-	ID           uuid.UUID
-	UserID       uuid.UUID
-	TokenHash    string
-	AuthProvider string
-	UserAgent    *string
-	ClientIP     *string
-	CreatedAt    time.Time
-	LastSeenAt   time.Time
-	ExpiresAt    time.Time
-	RevokedAt    *time.Time
+	ID             uuid.UUID
+	UserID         uuid.UUID
+	TokenHash      string
+	AuthProvider   string
+	OIDCProviderID *string
+	UserIdentityID *uuid.UUID
+	UserAgent      *string
+	ClientIP       *string
+	CreatedAt      time.Time
+	LastSeenAt     time.Time
+	ExpiresAt      time.Time
+	RevokedAt      *time.Time
 }
 
 const sessionColumns = `
-	id, user_id, token_hash, auth_provider, user_agent, client_ip,
+	id, user_id, token_hash, auth_provider, oidc_provider_id, user_identity_id, user_agent, client_ip,
 	created_at, last_seen_at, expires_at, revoked_at
 `
 
@@ -39,6 +41,11 @@ func (s *Store) CreateSession(ctx context.Context, userID uuid.UUID, tokenHash, 
 
 	row := s.pool.QueryRow(ctx, q, userID, tokenHash, authProvider, userAgent, clientIP, expiresAt)
 	return scanSession(row)
+}
+
+// CreateOIDCSession records the provider and authenticated identity when they belong to the user.
+func (s *Store) CreateOIDCSession(ctx context.Context, userID uuid.UUID, tokenHash, providerID string, identityID uuid.UUID, userAgent, clientIP *string, expiresAt time.Time) (*Session, error) {
+	return scanSession(s.pool.QueryRow(ctx, `INSERT INTO sessions (user_id,token_hash,auth_provider,oidc_provider_id,user_identity_id,user_agent,client_ip,expires_at) SELECT $1,$2,'oidc',$3,id,$5,$6,$7 FROM user_identities WHERE id=$4 AND user_id=$1 RETURNING `+sessionColumns, userID, tokenHash, providerID, identityID, userAgent, clientIP, expiresAt))
 }
 
 func (s *Store) GetSessionByTokenHash(ctx context.Context, tokenHash string) (*Session, error) {
@@ -121,7 +128,7 @@ func (s *Store) DeleteExpiredSessions(ctx context.Context) (int64, error) {
 func scanSession(row pgx.Row) (*Session, error) {
 	var sess Session
 	err := row.Scan(
-		&sess.ID, &sess.UserID, &sess.TokenHash, &sess.AuthProvider, &sess.UserAgent, &sess.ClientIP,
+		&sess.ID, &sess.UserID, &sess.TokenHash, &sess.AuthProvider, &sess.OIDCProviderID, &sess.UserIdentityID, &sess.UserAgent, &sess.ClientIP,
 		&sess.CreatedAt, &sess.LastSeenAt, &sess.ExpiresAt, &sess.RevokedAt,
 	)
 	if err != nil {

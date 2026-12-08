@@ -103,6 +103,7 @@ With the default `memory` backend, limits are per process — effective throughp
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `OPENLICENSD_OIDC_ENABLED` | `false` | No | Enable OIDC SSO |
+| `OPENLICENSD_OIDC_PROVIDERS` | — | No | Comma-separated named provider IDs; cannot be combined with legacy provider settings |
 | `OPENLICENSD_OIDC_LEGACY_ISSUER` | — | No | One-time confirmed historical issuer for identity migration |
 | `OPENLICENSD_OIDC_PROVIDER_TYPE` | `generic` | No | `generic`, `google`, or `entra` |
 | `OPENLICENSD_OIDC_IDENTITY_POLICY` | `verified_email` | No | `verified_email` or Entra-only `trusted_issuer` |

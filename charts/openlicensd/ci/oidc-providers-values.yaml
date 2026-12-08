@@ -1,0 +1,24 @@
+config:
+  oidc:
+    enabled: true
+    providers:
+      google:
+        name: Google
+        type: google
+        issuerUrl: https://accounts.google.com
+        clientId: google-client
+        redirectUrl: https://example.com/api/v1/auth/oidc/google/callback
+      entra:
+        name: Microsoft
+        type: entra
+        issuerUrl: https://login.microsoftonline.com/00000000-0000-4000-8000-000000000001/v2.0
+        clientId: entra-client
+        redirectUrl: https://example.com/api/v1/auth/oidc/entra/callback
+        tenantId: 00000000-0000-4000-8000-000000000001
+        identityPolicy: trusted_issuer
+        emailAuthority: none
+secret:
+  data:
+    oidcClientSecrets:
+      google: google-secret
+      entra: entra-secret

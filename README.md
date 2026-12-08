@@ -270,6 +270,8 @@ See [docs/harbor-registry-credentials.md](docs/harbor-registry-credentials.md) f
 
 ## 🔐 OIDC SSO
 
+Configure multiple simultaneous OIDC providers using `OPENLICENSD_OIDC_PROVIDERS`; see the [OIDC SSO guide](docs/oidc-sso.md#multiple-providers) for provider-specific settings and Helm examples.
+
 When `OPENLICENSD_OIDC_ENABLED=true`, admins can sign in through any standards-compliant OIDC identity provider (Google, Keycloak, Okta, GitLab, and others). By default, users are provisioned on first login when the IdP issues `email_verified: true`; Microsoft Entra ID can use the explicit tenant-specific trusted-issuer policy described in the OIDC guide. Roles are managed locally in the admin UI.
 
 Register this redirect URI with your IdP:

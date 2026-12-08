@@ -549,13 +549,18 @@ func (s *Server) handleChangeOwnPassword(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAuthProviders(w http.ResponseWriter, _ *http.Request) {
-	resp := map[string]any{
-		"local": s.cfg.LocalLoginEnabled,
-		"oidc":  s.cfg.OIDC.Enabled,
+	providers := make([]map[string]string, 0, len(s.oidcOrder))
+	resp := map[string]any{"local": s.cfg.LocalLoginEnabled, "oidc": len(s.oidcOrder) > 0}
+	for _, id := range s.oidcOrder {
+		p := s.oidcProviders[id]
+		path := "/api/v1/auth/oidc/" + id + "/login"
+		if id == "default" {
+			path = "/api/v1/auth/oidc/login"
+			resp["oidc_name"] = p.config.ProviderName
+			resp["oidc_login_url"] = path
+		}
+		providers = append(providers, map[string]string{"id": id, "name": p.config.ProviderName, "type": p.config.ProviderType, "login_url": path})
 	}
-	if s.cfg.OIDC.Enabled {
-		resp["oidc_name"] = s.cfg.OIDC.ProviderName
-		resp["oidc_login_url"] = "/api/v1/auth/oidc/login"
-	}
+	resp["oidc_providers"] = providers
 	writeJSON(w, http.StatusOK, resp)
 }

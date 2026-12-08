@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,12 +27,13 @@ import (
 )
 
 type mockOIDCProvider struct {
-	server   *httptest.Server
-	issuer   string
-	key      *rsa.PrivateKey
-	kid      string
-	clientID string
-	pending  map[string]mockOIDCPending
+	server         *httptest.Server
+	issuer         string
+	key            *rsa.PrivateKey
+	kid            string
+	clientID       string
+	expectedSecret string
+	pending        map[string]mockOIDCPending
 }
 
 type mockOIDCPending struct {
@@ -100,6 +103,13 @@ func newMockOIDCProvider(t *testing.T, clientID string) *mockOIDCProvider {
 			return
 		}
 
+		if m.expectedSecret != "" {
+			id, secret, ok := r.BasicAuth()
+			if !ok || id != m.clientID || secret != m.expectedSecret {
+				http.Error(w, "invalid client", http.StatusUnauthorized)
+				return
+			}
+		}
 		code := r.Form.Get("code")
 		pending, ok := m.pending[code]
 		if !ok {
@@ -359,9 +369,7 @@ func TestOIDCCallbackCreatesUser(t *testing.T) {
 		t.Fatalf("login status=%d", loginRec.Code)
 	}
 
-	state := cookieValue(loginRec, "openlicensd_oidc_state")
-	nonce := cookieValue(loginRec, "openlicensd_oidc_nonce")
-	verifier := cookieValue(loginRec, "openlicensd_oidc_verifier")
+	state, nonce, verifier := oidcLoginParams(t, loginRec)
 	if state == "" || nonce == "" || verifier == "" {
 		t.Fatalf("missing oidc flow cookies")
 	}
@@ -472,9 +480,7 @@ func TestOIDCCallbackStoresPictureURL(t *testing.T) {
 		t.Fatalf("login status=%d", loginRec.Code)
 	}
 
-	state := cookieValue(loginRec, "openlicensd_oidc_state")
-	nonce := cookieValue(loginRec, "openlicensd_oidc_nonce")
-	verifier := cookieValue(loginRec, "openlicensd_oidc_verifier")
+	state, nonce, verifier := oidcLoginParams(t, loginRec)
 	if state == "" || nonce == "" || verifier == "" {
 		t.Fatalf("missing oidc flow cookies")
 	}
@@ -519,13 +525,13 @@ func TestOIDCCallbackStoresPictureURL(t *testing.T) {
 	}
 }
 
-func cookieValue(rec *httptest.ResponseRecorder, name string) string {
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == name {
-			return c.Value
-		}
+func oidcLoginParams(t *testing.T, rec *httptest.ResponseRecorder) (string, string, string) {
+	t.Helper()
+	u, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return ""
+	return u.Query().Get("state"), u.Query().Get("nonce"), u.Query().Get("code_challenge")
 }
 
 func startOIDCLogin(t *testing.T, handler http.Handler) (state, nonce, verifier string, loginCookies []*http.Cookie) {
@@ -538,9 +544,7 @@ func startOIDCLogin(t *testing.T, handler http.Handler) (state, nonce, verifier 
 		t.Fatalf("login status=%d", loginRec.Code)
 	}
 
-	state = cookieValue(loginRec, "openlicensd_oidc_state")
-	nonce = cookieValue(loginRec, "openlicensd_oidc_nonce")
-	verifier = cookieValue(loginRec, "openlicensd_oidc_verifier")
+	state, nonce, verifier = oidcLoginParams(t, loginRec)
 	if state == "" || nonce == "" || verifier == "" {
 		t.Fatalf("missing oidc flow cookies")
 	}
@@ -855,5 +859,146 @@ func TestOIDCExchangeRejectsInvalidTokens(t *testing.T) {
 				t.Fatal("invalid token accepted")
 			}
 		})
+	}
+}
+
+func TestNamedOIDCProvidersAndTransactions(t *testing.T) {
+	ctx := context.Background()
+	first := newMockOIDCProvider(t, "google-client")
+	second := newMockOIDCProvider(t, "entra-client")
+	first.expectedSecret = "secret-one"
+	second.expectedSecret = "secret-two"
+	subject := "shared-" + uuid.NewString()
+	tenant := uuid.NewString()
+	cfg := &config.Config{DatabaseURL: config.TestDatabaseURL(t), SessionTTLHours: 24, LocalLoginEnabled: true, OIDC: config.OIDCConfig{Enabled: true, Providers: []config.OIDCConfig{
+		{ID: "first", Enabled: true, ProviderName: "First", ProviderType: "generic", IssuerURL: first.issuer, ClientID: first.clientID, ClientSecret: "secret-one", RedirectURL: "http://example.com/api/v1/auth/oidc/first/callback", Scopes: []string{"openid", "email"}, IdentityPolicy: "verified_email", EmailAuthority: "none", DefaultRole: "viewer", AutoProvision: true, AdminSubjects: []string{subject}},
+		{ID: "second", Enabled: true, ProviderName: "Second", ProviderType: "entra", TenantID: tenant, IssuerURL: second.issuer, ClientID: second.clientID, ClientSecret: "secret-two", RedirectURL: "http://example.com/api/v1/auth/oidc/second/callback", Scopes: []string{"openid", "email"}, IdentityPolicy: "trusted_issuer", EmailAuthority: "none", DefaultRole: "viewer", AutoProvision: true},
+		{ID: "disabled", Enabled: false},
+	}}}
+	st, err := store.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	one, err := api.New(ctx, cfg, st, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := api.New(ctx, cfg, st, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler1, handler2 := one.Router(nil), two.Router(nil)
+	discovery := httptest.NewRecorder()
+	handler1.ServeHTTP(discovery, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	var listed struct {
+		Providers []struct {
+			ID string `json:"id"`
+		} `json:"oidc_providers"`
+	}
+	if err = json.Unmarshal(discovery.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Providers) != 2 || listed.Providers[0].ID != "first" || listed.Providers[1].ID != "second" || strings.Contains(discovery.Body.String(), "secret-one") {
+		t.Fatalf("discovery: %s", discovery.Body.String())
+	}
+	for _, path := range []string{"/api/v1/auth/oidc/login", "/api/v1/auth/oidc/disabled/login", "/api/v1/auth/oidc/unknown/login"} {
+		rec := httptest.NewRecorder()
+		handler1.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+	}
+	start := func(id string) (string, string, []*http.Cookie) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler1.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/"+id+"/login", nil))
+		if rec.Code != http.StatusFound {
+			t.Fatalf("start %s: %d", id, rec.Code)
+		}
+		state, nonce, _ := oidcLoginParams(t, rec)
+		return state, nonce, rec.Result().Cookies()
+	}
+	callback := func(handler http.Handler, id, state string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/"+id+"/callback?code=test-code&state="+url.QueryEscape(state), nil)
+		for _, cookie := range cookies {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	stateA, nonceA, cookiesA := start("first")
+	stateB, nonceB, cookiesB := start("second")
+	first.setPending("test-code", nonceA, subject, "first-"+uuid.NewString()+"@example.com", "First", "")
+	second.pending["test-code"] = mockOIDCPending{nonce: nonceB, sub: subject, name: "Second", tenantID: tenant, objectID: uuid.NewString(), omitEmail: true, omitEmailVerified: true}
+	if loc := callback(handler2, "second", stateA, cookiesA).Header().Get("Location"); loc != "/login?error=sso_failed" {
+		t.Fatalf("wrong provider: %s", loc)
+	}
+	if loc := callback(handler2, "first", stateA, nil).Header().Get("Location"); loc != "/login?error=sso_failed" {
+		t.Fatalf("wrong browser: %s", loc)
+	}
+	// Both tab cookies are present in the same browser.
+	browserCookies := append(append([]*http.Cookie(nil), cookiesA...), cookiesB...)
+	firstCallback := callback(handler2, "first", stateA, browserCookies)
+	if loc := firstCallback.Header().Get("Location"); loc != "/licenses" {
+		t.Fatalf("first callback: %s", loc)
+	}
+	sessionCookie := findCookie(firstCallback.Result().Cookies(), auth.SessionCookieName)
+	if sessionCookie == nil {
+		t.Fatal("session cookie missing")
+	}
+	sum := sha256.Sum256([]byte(sessionCookie.Value))
+	session, err := st.GetSessionByTokenHash(ctx, hex.EncodeToString(sum[:]))
+	if err != nil || session == nil || session.OIDCProviderID == nil || *session.OIDCProviderID != "first" || session.UserIdentityID == nil {
+		t.Fatalf("session identity missing: %+v %v", session, err)
+	}
+	if loc := callback(handler2, "first", stateA, cookiesA).Header().Get("Location"); loc != "/login?error=sso_failed" {
+		t.Fatalf("replay: %s", loc)
+	}
+	if loc := callback(handler1, "second", stateB, browserCookies).Header().Get("Location"); loc != "/licenses" {
+		t.Fatalf("second callback: %s", loc)
+	}
+	a, err := st.GetIdentityByIssuerAndSubject(ctx, first.issuer, subject)
+	if err != nil || a == nil {
+		t.Fatalf("first identity: %+v %v", a, err)
+	}
+	if *session.UserIdentityID != a.ID {
+		t.Fatalf("session identity mismatch")
+	}
+	b, err := st.GetIdentityByIssuerAndSubject(ctx, second.issuer, subject)
+	if err != nil || b == nil || b.UserID == a.UserID {
+		t.Fatalf("second identity: %+v %v", b, err)
+	}
+	ua, err := st.GetUserByID(ctx, a.UserID)
+	if err != nil || ua.Role != store.RoleAdmin {
+		t.Fatalf("first role: %+v %v", ua, err)
+	}
+	ub, err := st.GetUserByID(ctx, b.UserID)
+	if err != nil || ub.Role != store.RoleViewer {
+		t.Fatalf("second role: %+v %v", ub, err)
+	}
+	// Renaming an alias does not change the issuer/subject identity.
+	renamedCfg := *cfg
+	renamedCfg.OIDC = cfg.OIDC
+	renamedCfg.OIDC.Providers = append([]config.OIDCConfig(nil), cfg.OIDC.Providers...)
+	renamedCfg.OIDC.Providers[0].ID = "renamed"
+	renamedCfg.OIDC.Providers[0].RedirectURL = "http://example.com/api/v1/auth/oidc/renamed/callback"
+	renamed, err := api.New(ctx, &renamedCfg, st, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamedHandler := renamed.Router(nil)
+	startRec := httptest.NewRecorder()
+	renamedHandler.ServeHTTP(startRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/renamed/login", nil))
+	state, nonce, _ := oidcLoginParams(t, startRec)
+	first.setPending("test-code", nonce, subject, "different-"+uuid.NewString()+"@example.com", "Renamed", "")
+	if loc := callback(renamedHandler, "renamed", state, startRec.Result().Cookies()).Header().Get("Location"); loc != "/licenses" {
+		t.Fatalf("renamed callback: %s", loc)
+	}
+	after, err := st.GetIdentityByIssuerAndSubject(ctx, first.issuer, subject)
+	if err != nil || after == nil || after.UserID != a.UserID {
+		t.Fatalf("alias changed identity: %+v %v", after, err)
 	}
 }

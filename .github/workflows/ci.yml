@@ -291,6 +291,21 @@ jobs:
             exit 1
           fi
 
+      - name: Validate named OIDC providers
+        run: |
+          values=charts/openlicensd/ci/oidc-providers-values.yaml
+          helm lint charts/openlicensd -f charts/openlicensd/ci/test-values.yaml -f "$values"
+          configmap=$(helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml -f "$values" --show-only templates/configmap.yaml)
+          echo "$configmap" | grep -q 'OPENLICENSD_OIDC_PROVIDERS: "entra,google"'
+          echo "$configmap" | grep -q 'OPENLICENSD_OIDC_ENTRA_TYPE: "entra"'
+          if echo "$configmap" | grep -qE 'CLIENT_SECRET|google-secret|entra-secret'; then
+            echo "OIDC client secret leaked into ConfigMap"
+            exit 1
+          fi
+          helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml -f "$values" --show-only templates/secret.yaml | grep -q 'OPENLICENSD_OIDC_GOOGLE_CLIENT_SECRET:'
+          helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml -f "$values" --set secret.mode=existing --set secret.existingSecret=existing-secret > /dev/null
+          helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml -f "$values" --set secret.mode=externalSecrets --set secret.externalSecrets.secretStoreRef.name=store > /dev/null
+
       - name: Template chart with PDB enabled
         run: helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml --set pdb.enabled=true > /dev/null
 

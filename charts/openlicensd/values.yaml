@@ -212,6 +212,8 @@ config:
     # -- Log Harbor API requests/responses (maps to OPENLICENSD_HARBOR_DEBUG)
     debug: false
   oidc:
+    # -- Named providers (map keyed by provider ID); empty uses legacy configuration
+    providers: {}
     # -- Enable OIDC SSO (maps to OPENLICENSD_OIDC_ENABLED)
     enabled: false
     # -- One-time confirmed historical issuer for OIDC identity migration
@@ -260,6 +262,8 @@ secret:
     bootstrapAdminPasswordHash: ""
     # -- OIDC client secret (maps to OPENLICENSD_OIDC_CLIENT_SECRET)
     oidcClientSecret: ""
+    # -- Named provider client secrets, keyed by provider ID
+    oidcClientSecrets: {}
     # -- Harbor admin username (maps to OPENLICENSD_HARBOR_ADMIN_USERNAME)
     harborAdminUsername: ""
     # -- Harbor admin password (maps to OPENLICENSD_HARBOR_ADMIN_PASSWORD)

@@ -11,7 +11,7 @@ sequenceDiagram
     participant IdP as Identity Provider
 
     Browser->>API: GET /api/v1/auth/oidc/login
-    API-->>Browser: 302 to IdP + state/nonce/PKCE cookies
+    API-->>Browser: 302 to IdP + browser binding cookie; encrypted transaction in PostgreSQL
     Browser->>IdP: Authorize
     IdP-->>Browser: 302 back with authorization code
     Browser->>API: GET /api/v1/auth/oidc/callback
@@ -22,7 +22,7 @@ sequenceDiagram
 ```
 
 1. The user clicks **Sign in with SSO** on the login page (or navigates to `/api/v1/auth/oidc/login`).
-2. OpenLicensd redirects to your OIDC provider with PKCE, `state`, and `nonce`.
+2. OpenLicensd stores an encrypted, short-lived, browser-bound transaction and redirects to your OIDC provider with PKCE, `state`, and `nonce`.
 3. After the user authenticates, the provider redirects back to `/api/v1/auth/oidc/callback`.
 4. OpenLicensd exchanges the code, verifies the ID token, resolves or provisions the user, and sets the same session cookies used by local login (`openlicensd_session` + `openlicensd_csrf`).
 5. The admin UI works identically regardless of how the user signed in.
@@ -152,7 +152,7 @@ secret:
     oidcClientSecret: "<client-secret>"
 ```
 
-Entra email claims are observed metadata, not trusted account email or proof of ownership. A matching existing account blocks automatic provisioning until the conflict is resolved. An administrator may establish an account email before enabling a local password. Switching from Google does not remap its historical identities; simultaneous providers and explicit linking are later phases. Real Entra login validation is required before release.
+Entra email claims are observed metadata, not trusted account email or proof of ownership. A matching existing account blocks automatic provisioning until the conflict is resolved. An administrator may establish an account email before enabling a local password. Switching from Google does not remap its historical identities; explicit linking is a later phase. Real Entra login validation is required before release.
 
 ### Keycloak
 
@@ -243,3 +243,14 @@ The backfill runs transactionally once and logs `legacy oidc identity migration 
 Automatic email-based linking is disabled by default. When explicitly enabled it requires a verified, authoritative email and an enabled local account with no external identity. Entra cannot use email linking or email administrator selectors. Existing issuer-migrated users retain their roles. Rollback requires restoring a pre-upgrade backup or a separately validated compatibility migration; restoration can lose changes made since the backup.
 
 Migration `017_nullable_user_email.sql` allows OIDC-only accounts without an account email and requires an email for password-backed accounts. Back up PostgreSQL before upgrading; rolling back to a version that requires email needs a validated compatibility migration or database restore and may lose post-backup changes.
+
+
+## Multiple providers
+
+Set `OPENLICENSD_OIDC_ENABLED=true` and `OPENLICENSD_OIDC_PROVIDERS=google,entra` to configure named providers. Each name uses the prefix `OPENLICENSD_OIDC_<UPPERCASE_ID>_` and its own `ISSUER_URL`, `CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URL`, `NAME`, `TYPE`, `SCOPES`, identity and email policies, provisioning options, role, and administrator selectors. See `.env.example` for an example. IDs must match `[a-z][a-z0-9_]{0,31}`; `default`, `login`, and `callback` are reserved. Duplicate IDs and issuers are rejected. The callback path for each provider is `/api/v1/auth/oidc/<id>/callback`. Provider IDs are aliases: identities are still resolved by validated issuer and subject.
+
+Do not combine named settings with legacy single-provider variables. The global `OPENLICENSD_OIDC_LEGACY_ISSUER` remains valid with either configuration for the one-time historical migration. With no provider list, the legacy provider remains `default` and its original login and callback URLs continue to work. A named-provider deployment does not expose those legacy routes.
+
+Helm supports a map at `config.oidc.providers` and a matching `secret.data.oidcClientSecrets` map when the chart creates its Secret; see `charts/openlicensd/ci/oidc-providers-values.yaml` for a complete example. Existing Secrets and ExternalSecrets must expose keys such as `OPENLICENSD_OIDC_GOOGLE_CLIENT_SECRET`. Provider client secrets never belong in the ConfigMap. Helm emits providers in sorted ID order; environment configuration preserves the order in `OPENLICENSD_OIDC_PROVIDERS`.
+
+Login transactions are short-lived, encrypted with a per-flow browser cookie, bound to the provider and client, stored in PostgreSQL, and consumed once. This supports multiple browser tabs and replicas without sticky sessions. Expired records are cleaned periodically and on new login attempts. Session records retain the actual provider ID and identity; older sessions are not assigned fabricated identities. Migration `018_oidc_transactions_sessions.sql` adds the transaction table and session references; existing session identity fields remain null. In-flight logins started before the upgrade must be restarted; avoid mixed old and new replicas during the transition because their transaction formats differ. Restoring a pre-upgrade backup can lose subsequent changes; test any schema rollback against a backup first.

@@ -79,9 +79,17 @@ export interface LoginResponse {
   user: AuthUser
 }
 
+export interface OIDCProvider {
+  id: string
+  name: string
+  type: string
+  login_url: string
+}
+
 export interface AuthProviders {
   local: boolean
   oidc: boolean
+  oidc_providers?: OIDCProvider[]
   oidc_name?: string
   oidc_login_url?: string
 }

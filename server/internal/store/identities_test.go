@@ -47,10 +47,19 @@ func TestLegacyOIDCMigration(t *testing.T) {
 	if count, err := st.CountUsers(ctx); err != nil || count != 0 {
 		t.Fatalf("bootstrap count=%d err=%v", count, err)
 	}
+	named := *ssoOnly
+	named.OIDC = config.OIDCConfig{Enabled: true, Providers: []config.OIDCConfig{{ID: "entra", Enabled: true, AutoProvision: true, ProviderType: "entra", IdentityPolicy: "trusted_issuer", AdminObjectIDs: []string{"00000000-0000-4000-8000-000000000001"}}}}
+	if err := store.BootstrapAdmin(ctx, st, &named); err != nil {
+		t.Fatalf("named SSO-only bootstrap: %v", err)
+	}
 	subject := "legacy-subject"
 	hash := "existing-hash"
 	user, err := st.CreateUser(ctx, "legacy@example.com", "Legacy", &hash, store.RoleOperator, store.AuthProviderOIDC, &subject)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// This fixture replays migration 016; detach the later session foreign key in its isolated schema.
+	if _, err = conn.Exec(ctx, `ALTER TABLE `+pgx.Identifier{schema, "sessions"}.Sanitize()+` DROP CONSTRAINT sessions_user_identity_id_fkey`); err != nil {
 		t.Fatal(err)
 	}
 	// Reapply the new schema migration after creating a legacy user, as on upgrade.
