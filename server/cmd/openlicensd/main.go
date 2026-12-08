@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -54,24 +56,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	count, migrationErr := st.MigrateLegacyOIDC(ctx, cfg.OIDC.LegacyIssuer)
-	if migrationErr != nil {
-		logger.Error("legacy oidc identity migration unavailable", slog.Any("err", migrationErr))
-		localAvailable := false
-		if cfg.LocalLoginEnabled {
-			localAvailable, err = st.HasUsableLocalLogin(ctx)
-			if err != nil {
-				logger.Error("check local recovery login failed", slog.Any("err", err))
-				os.Exit(1)
-			}
-		}
-		if !localAvailable {
-			logger.Error("OIDC unavailable and no usable local login; configure the historical issuer or enable a recovery administrator")
-			os.Exit(1)
-		}
-		cfg.OIDC.Enabled = false
-	} else if count > 0 {
-		logger.Info("legacy oidc identity migration completed", slog.String("issuer", cfg.OIDC.LegacyIssuer), slog.Int64("migrated_identities", count))
+	if err := configureLegacyOIDC(ctx, st, cfg, logger); err != nil {
+		logger.Error("authentication startup failed", slog.Any("err", err))
+		os.Exit(1)
 	}
 
 	bgCtx, stopBackground := context.WithCancel(context.Background())
@@ -185,4 +172,39 @@ func main() {
 		}
 	}
 	logger.Info("shutdown complete")
+}
+
+// configureLegacyOIDC preserves local recovery when historical backfill fails.
+func configureLegacyOIDC(ctx context.Context, st *store.Store, cfg *config.Config, logger *slog.Logger) error {
+	count, migrationErr := st.MigrateLegacyOIDC(ctx, cfg.OIDC.LegacyIssuer)
+	if migrationErr == nil {
+		if count > 0 {
+			logger.Info("legacy oidc identity migration completed", slog.String("issuer", cfg.OIDC.LegacyIssuer), slog.Int64("migrated_identities", count))
+		}
+		return nil
+	}
+	reason := "migration_failed"
+	if errors.Is(migrationErr, store.ErrLegacyOIDCMigration) {
+		reason = "legacy_issuer_required"
+	}
+	pending, countErr := st.LegacyOIDCPendingCount(ctx)
+	if countErr != nil {
+		logger.Warn("could not count pending legacy OIDC identities", slog.Any("err", countErr))
+		logger.Error("OIDC authentication unavailable: legacy identity migration failed", slog.String("reason", reason), slog.Any("err", migrationErr))
+	} else {
+		logger.Error("OIDC authentication unavailable: legacy identity migration failed", slog.String("reason", reason), slog.Int64("pending_identities", pending), slog.Any("err", migrationErr))
+	}
+	localAvailable := false
+	if cfg.LocalLoginEnabled {
+		var err error
+		localAvailable, err = st.HasUsableLocalLogin(ctx)
+		if err != nil {
+			return fmt.Errorf("check local recovery login: %w", err)
+		}
+	}
+	if !localAvailable {
+		return fmt.Errorf("OIDC unavailable and no usable local login; configure the historical issuer or enable a recovery administrator: %w", migrationErr)
+	}
+	cfg.OIDC.Enabled = false
+	return nil
 }

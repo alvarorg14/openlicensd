@@ -74,7 +74,7 @@ Open http://localhost:8080 and sign in with:
 
 > **Warning:** The default bootstrap password is for evaluation only. Generate your own hash with `make hash-password PASSWORD=yourpassword` and set `OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH` before any real use (for example via a `.env.stack` file and `COMPOSE_ENV_FILES=.env.stack make stack-up`).
 
-[`docker-compose.stack.yml`](docker-compose.stack.yml) exposes the full `.env.example` variable set with stack-safe defaults. If you use `.env.stack`, do not copy `.env` or `.env.example` verbatim — keep `OPENLICENSD_DATABASE_HOST=postgres` (the compose file sets discrete database variables for you).
+Compose 2.24.0 or later is required. Put OIDC and local-login settings in `.env` or the gitignored `oidc.env`; shell variables and `.env.stack` alone do not forward arbitrary authentication settings. See [Compose configuration](docs/deployment.md#docker-compose-evaluation) for precedence and examples. The stack sets its own database connection values.
 
 ### Verify (Docker Compose)
 

@@ -25,6 +25,22 @@
       "type": "integer",
       "minimum": 0
     },
+    "strategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["RollingUpdate", "Recreate"]},
+        "rollingUpdate": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "maxSurge": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^(100|[0-9]{1,2})%$"}]},
+            "maxUnavailable": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^(100|[0-9]{1,2})%$"}]}
+          },
+          "required": ["maxSurge", "maxUnavailable"]
+        }
+      },
+      "required": ["type", "rollingUpdate"]
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,

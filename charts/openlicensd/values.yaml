@@ -1,6 +1,15 @@
 # -- Number of OpenLicensd replicas
 replicaCount: 1
 
+strategy:
+  # -- Deployment update strategy; use Recreate for controlled historical OIDC upgrades
+  type: RollingUpdate
+  rollingUpdate:
+    # -- Maximum surge during a rolling update
+    maxSurge: 25%
+    # -- Maximum unavailable replicas during a rolling update
+    maxUnavailable: 25%
+
 image:
   # -- Container image repository
   repository: ghcr.io/alvarorg14/openlicensd
@@ -226,16 +235,19 @@ config:
     emailAuthority: ""
     # -- Tenant UUID for Entra
     tenantId: ""
-    # -- Automatically provision users and optionally link authoritative emails
+    # -- Provision new OIDC users
     autoProvision: true
+    # -- Link eligible local accounts by authoritative verified email
     autoLinkByEmail: false
-    # -- Roles are assigned only on account creation; configure a roles or groups claim and value-to-role map
+    # -- Assign mapped roles only on account creation
     roleSync: on_create
+    # -- Trusted claim and value-to-role mapping
     roleMapping: {}
     # -- Optional roles or groups allowlist enforced on every OIDC login
     accessPolicy: {}
-    # -- Comma-separated stable administrator selectors
+    # -- Comma-separated case-sensitive administrator subjects
     adminSubjects: ""
+    # -- Comma-separated Entra administrator Object IDs
     adminObjectIds: ""
     # -- OIDC issuer URL (maps to OPENLICENSD_OIDC_ISSUER_URL)
     issuerUrl: ""

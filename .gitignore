@@ -37,6 +37,7 @@ server/internal/static/dist/*
 .env
 .env.local
 .env.stack
+oidc.env
 
 # Local drafts (not for commit)
 .local/

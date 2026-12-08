@@ -19,6 +19,36 @@ For HA, replica-count, and rate-limiting caveats during multi-replica deployment
 
 When `v1.0.0` is published, the `0.x` release line is end-of-life — plan to upgrade before that date. See [SECURITY.md](../SECURITY.md#supported-versions) and [SUPPORT.md](../SUPPORT.md#supported-versions).
 
+## Historical OIDC identity upgrade (migration 016)
+
+When upgrading from a version that stored OIDC subjects in `users.external_id`, old and new authentication writers **must not run concurrently**. Migration 016 takes a one-time snapshot; old replicas can still write legacy identities after that snapshot. An additive schema and a rolling deployment do not make those writes safe. There is no zero-downtime historical migration guarantee.
+
+1. Record the source version, image or binary, authentication configuration, user UUIDs, roles and associated resources. Take and verify a PostgreSQL backup as described in [backup and restore](backup-restore.md). Verify local administrator login and recovery credentials where available.
+2. Independently confirm the **exact historical issuer** from the old IdP configuration. Set `OPENLICENSD_OIDC_LEGACY_ISSUER` to that HTTPS issuer (Helm: `config.oidc.legacyIssuer`). This global temporary setting is independent of the current provider and works with OIDC disabled. Do not infer it from the new provider. If historical accounts came from multiple issuers, automatic migration cannot determine ownership: arrange administrator-assisted, independently verified migration before proceeding.
+3. Stop every old OpenLicensd process and prevent controllers from restarting it. Keep PostgreSQL running. Confirm old pods or processes have exited before starting the new version. See the deployment-specific steps below.
+4. Start the new version, allow schema migration and backfill to complete, and inspect startup logs. On backfill failure, the structured error reports `reason` and, when available, `pending_identities`; `legacy_issuer_required` means the confirmed issuer must be supplied, while `migration_failed` requires investigating the accompanying error. Configured OIDC is disabled; local recovery remains available only if a usable local login exists. A usable local login does not guarantee administrator access or that its password is known. If no usable local login exists, startup fails. `/readyz` checks database availability, not OIDC or administrator recovery.
+5. Run the read-only SQL below. Verify existing administrator and ordinary users can authenticate, and that their UUIDs, roles, licenses and other resources are unchanged. Remove the temporary issuer, restart or redeploy, and verify authentication again. Restore normal update strategy, autoscaling and reconciliation.
+
+```sql
+SELECT completed FROM legacy_oidc_migration;
+SELECT COUNT(*) AS pending_identities FROM legacy_oidc_identities_pending;
+SELECT issuer, COUNT(*) AS identities FROM user_identities GROUP BY issuer ORDER BY issuer;
+```
+
+Expect `completed = true`, zero pending rows, and the expected count under the confirmed historical issuer. These tables do not exist on older versions before migration 016. Do not modify the completion marker to bypass a failure. Resolve the cause and retry; backfill and completion are transactional. Restore the pre-upgrade backup before running the old version again after a committed migration; this also discards subsequent database writes.
+
+### Stopping writers by deployment
+
+- **Helm / Kubernetes:** suspend the HPA and other controllers that scale or recreate the old workload, then scale it to zero and wait for all old pods to terminate. Deploy the new version with `strategy.type=Recreate` and `config.oidc.legacyIssuer` set. `Recreate` causes downtime; it does not stop independent workloads or controllers. Verify all writers have stopped before deploying. Restore the previous strategy and HPA after verification.
+- **GitOps:** suspend reconciliation and automated image updates first, disable the HPA in the source of truth, and stop the old workload. Commit the new image, temporary issuer and `Recreate` strategy to the desired configuration; resume reconciliation only after old writers have stopped. Remove the temporary setting and restore scaling and strategy in Git after verification, so reconciliation does not undo the procedure.
+- **Docker Compose:** stop the application service with `docker compose -f docker-compose.stack.yml stop openlicensd`, ensure it cannot restart, configure the issuer in `oidc.env`, then recreate the service using the pinned new image. Do not stop or remove the database volume.
+- **Standalone Docker:** stop and remove the old application container, ensure its restart policy or supervisor cannot recreate it, then start the pinned new image with the issuer in a protected environment file.
+- **Binary:** stop the service and disable its supervisor's automatic restart, verify all old processes have exited, then install and start the new binary with the issuer configured. Restore supervision after verification.
+
+### Helm Secret transition to named providers
+
+Supply all named provider credentials before enabling them. In `secret.mode=create`, move `secret.data.oidcClientSecret` to `secret.data.oidcClientSecrets.<provider-id>` and remove the legacy value. In `existing` mode, replace `OPENLICENSD_OIDC_CLIENT_SECRET` in the referenced Secret with each `OPENLICENSD_OIDC_<UPPERCASE_ID>_CLIENT_SECRET`. In `externalSecrets` mode, update `secret.externalSecrets.remoteRefs` and the remote secret references to produce those named keys, removing the old key. Verify the resulting Secret contains the intended keys without printing secret values. Restart the workload after externally managed Secret changes; they do not automatically trigger the chart checksum rollout. Avoid `helm upgrade --reuse-values` when it would retain obsolete legacy values or keys; use a reviewed complete values file and inspect the rendered resources. Nonempty mixed legacy and named settings are intentionally rejected.
+
 ## Upgrading to v0.9.0 — discrete database configuration
 
 OpenLicensd v0.9.0 removes `OPENLICENSD_DATABASE_URL`. Configure PostgreSQL with discrete variables instead:
@@ -61,7 +91,7 @@ Migrations live in `server/internal/store/migrations/` as numbered SQL files (fo
 
 Example of a destructive forward step: migration `008_drop_archived_at.sql` drops columns with no automatic undo.
 
-The Helm chart maps the Kubernetes **startup** probe to `/readyz` (5 s period, 30 failure threshold ≈ 150 s) so new pods stay unready until migrations complete. Old pods continue serving until the new pod passes readiness.
+The Helm chart maps the Kubernetes **startup** probe to `/readyz` (5 s period, 30 failure threshold ≈ 150 s) so new pods stay unready until migrations complete. Old pods normally continue serving until the new pod passes readiness. The historical OIDC upgrade above is an exception and requires a controlled stop.
 
 ## Upgrade steps
 

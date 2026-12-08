@@ -282,6 +282,22 @@ jobs:
       - name: Template chart
         run: helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml > /dev/null
 
+      - name: Validate Compose OIDC environment files
+        run: bash tests/compose-oidc.sh
+
+      - name: Validate Helm OIDC migration and examples
+        run: bash tests/helm-oidc.sh
+
+      - name: Validate deployment strategies
+        run: |
+          rolling=$(helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml --show-only templates/deployment.yaml)
+          echo "$rolling" | grep -q 'type: RollingUpdate'
+          echo "$rolling" | grep -q 'rollingUpdate:'
+          recreate=$(helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml --set strategy.type=Recreate --show-only templates/deployment.yaml)
+          echo "$recreate" | grep -q 'type: Recreate'
+          if echo "$recreate" | grep -q 'rollingUpdate:'; then exit 1; fi
+          if helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml --set strategy.type=Invalid > /dev/null 2>&1; then exit 1; fi
+
       - name: Assert integer env vars render as decimal strings
         run: |
           rendered=$(helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml)
