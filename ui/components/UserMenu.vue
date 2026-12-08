@@ -108,6 +108,11 @@ const menuItems = computed<DropdownMenuItem[][]>(() => {
       },
       disabled: true
     }],
+    [{
+      label: 'Account security',
+      icon: 'i-lucide-shield',
+      to: '/account'
+    }],
     ...(user.value.has_password
       ? [[{
           label: 'Change password',

@@ -23,6 +23,7 @@ export interface User {
   name: string
   role: UserRole
   auth_provider: string
+  has_password: boolean
   disabled_at?: string | null
   last_login_at?: string | null
   created_at: string
@@ -252,4 +253,18 @@ export interface LicenseMachine {
 
 export interface MachineListQueryParams extends ListQueryParams {
   status?: 'active' | 'released'
+}
+
+export interface UserIdentity {
+  id: string
+  provider_id: string
+  provider_name: string
+  provider_type: string
+  issuer: string
+  subject: string
+  tenant_id: string | null
+  object_id: string | null
+  created_at: string
+  last_login_at: string | null
+  available: boolean
 }

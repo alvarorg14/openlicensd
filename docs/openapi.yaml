@@ -246,6 +246,100 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
       security: []
 
+  /api/v1/auth/identities:
+    get:
+      tags: [Auth]
+      summary: List the current user's linked identities
+      operationId: listOwnIdentities
+      security:
+        - sessionAuth: []
+      responses:
+        "200":
+          description: Linked identities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/auth/identities/{provider}/link:
+    post:
+      tags: [Auth]
+      summary: Start an identity linking flow
+      description: Requires a session established within five minutes and CSRF protection.
+      operationId: startIdentityLink
+      security:
+        - sessionAuth: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: Authorization URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url]
+                properties:
+                  authorization_url: {type: string, format: uri}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Provider is unavailable }
+
+  /api/v1/auth/identities/confirm:
+    post:
+      tags: [Auth]
+      summary: Confirm a browser-bound identity linking transaction
+      operationId: confirmIdentityLink
+      security:
+        - sessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state, provider]
+              properties:
+                state: {type: string}
+                provider: {type: string}
+      responses:
+        "201":
+          description: Identity linked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityCreated" }
+        "400": {description: Invalid request}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Identity is already linked }
+
+  /api/v1/auth/identities/{identity_id}:
+    delete:
+      tags: [Auth]
+      summary: Unlink a current user's identity
+      description: Requires recent authentication and another usable authentication method.
+      operationId: unlinkOwnIdentity
+      security:
+        - sessionAuth: []
+      parameters:
+        - name: identity_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "204": {description: Identity removed}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: Identity not found}
+        "409": {description: Last usable authentication method}
+
   /api/v1/auth/me:
     get:
       tags: [Auth]
@@ -568,6 +662,77 @@ paths:
           $ref: "#/components/responses/InternalError"
         "504":
           $ref: "#/components/responses/GatewayTimeout"
+
+  /api/v1/users/{id}/identities:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Users]
+      summary: Inspect a user's external identities
+      operationId: listUserIdentities
+      security: [{sessionAuth: []}, {bearerAuth: []}]
+      responses:
+        "200":
+          description: Linked identities
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: User not found}
+    post:
+      tags: [Users]
+      summary: Provision an operator-confirmed immutable OIDC subject
+      description: Requires a recent administrator session. The administrator must verify the exact issuer-scoped subject out of band; email and usernames are not substitutes.
+      operationId: provisionUserIdentity
+      security: [{sessionAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, subject, confirm]
+              properties:
+                provider: {type: string}
+                subject: {type: string}
+                confirm: {type: boolean, const: true}
+      responses:
+        "201":
+          description: Identity provisioned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityCreated" }
+        "400": {description: Invalid request}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: User not found}
+        "409": {description: Identity is already linked}
+
+  /api/v1/users/{id}/identities/{identity_id}:
+    delete:
+      tags: [Users]
+      summary: Remove a user's external identity
+      operationId: unlinkUserIdentity
+      security: [{sessionAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: identity_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "204": {description: Identity removed}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: Identity not found}
+        "409": {description: Last usable authentication method}
 
   /api/v1/users/{id}/password:
     parameters:
@@ -2400,6 +2565,9 @@ components:
           type: string
           example: local
           description: Authentication provider (`local` or `oidc`)
+        has_password:
+          type: boolean
+          description: Whether the user has a local password
         disabled_at:
           type: string
           format: date-time
@@ -2642,6 +2810,36 @@ components:
           format: password
           minLength: 8
           description: New password (minimum 8 characters)
+
+    IdentityCreated:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string, format: uuid}
+
+    IdentityList:
+      type: object
+      required: [identities]
+      properties:
+        identities:
+          type: array
+          items: { $ref: "#/components/schemas/UserIdentity" }
+
+    UserIdentity:
+      type: object
+      required: [id, provider_id, provider_name, provider_type, issuer, subject, tenant_id, object_id, created_at, last_login_at, available]
+      properties:
+        id: {type: string, format: uuid}
+        provider_id: {type: string}
+        provider_name: {type: string}
+        provider_type: {type: string}
+        issuer: {type: string}
+        subject: {type: string}
+        tenant_id: {type: ["string", "null"]}
+        object_id: {type: ["string", "null"]}
+        created_at: {type: string, format: date-time}
+        last_login_at: {type: ["string", "null"], format: date-time}
+        available: {type: boolean}
 
     AuthProviders:
       type: object

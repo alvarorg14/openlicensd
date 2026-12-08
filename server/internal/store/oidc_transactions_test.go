@@ -18,6 +18,10 @@ func TestOIDCTransactionBindingExpiryAndConsumption(t *testing.T) {
 	if err := st.CreateOIDCTransaction(ctx, hash, tx); err != nil {
 		t.Fatal(err)
 	}
+	gotConfirmation, err := st.ConsumeOIDCLinkConfirmation(ctx, hash, "browser", "google", tx.Issuer, tx.ClientID, tx.RedirectURL)
+	if err != nil || gotConfirmation != nil {
+		t.Fatalf("login transaction accepted as confirmation: %+v %v", gotConfirmation, err)
+	}
 	for _, args := range [][5]string{{"wrong", "google", tx.Issuer, tx.ClientID, tx.RedirectURL}, {"browser", "other", tx.Issuer, tx.ClientID, tx.RedirectURL}, {"browser", "google", tx.Issuer, "other", tx.RedirectURL}, {"browser", "google", tx.Issuer, tx.ClientID, "https://other.example/callback"}} {
 		got, err := st.ConsumeOIDCTransaction(ctx, hash, args[0], args[1], args[2], args[3], args[4])
 		if err != nil || got != nil {
@@ -65,5 +69,19 @@ func TestOIDCTransactionBindingExpiryAndConsumption(t *testing.T) {
 	}
 	if _, err = st.DeleteExpiredOIDCTransactions(ctx); err != nil {
 		t.Fatal(err)
+	}
+	confirmationHash := uuid.NewString()
+	tx.Purpose = "link_confirm"
+	tx.ExpiresAt = time.Now().Add(time.Minute)
+	if err := st.CreateOIDCTransaction(ctx, confirmationHash, tx); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.ConsumeOIDCTransaction(ctx, confirmationHash, "browser", "google", tx.Issuer, tx.ClientID, tx.RedirectURL)
+	if err != nil || got != nil {
+		t.Fatalf("confirmation accepted as login: %+v %v", got, err)
+	}
+	got, err = st.ConsumeOIDCLinkConfirmation(ctx, confirmationHash, "browser", "google", tx.Issuer, tx.ClientID, tx.RedirectURL)
+	if err != nil || got == nil || got.Purpose != "link_confirm" {
+		t.Fatalf("confirmation not consumed: %+v %v", got, err)
 	}
 }

@@ -23,6 +23,7 @@ type userResponse struct {
 	Name         string    `json:"name"`
 	Role         string    `json:"role"`
 	AuthProvider string    `json:"auth_provider"`
+	HasPassword  bool      `json:"has_password"`
 	DisabledAt   *string   `json:"disabled_at,omitempty"`
 	LastLoginAt  *string   `json:"last_login_at,omitempty"`
 	CreatedAt    string    `json:"created_at"`
@@ -103,6 +104,7 @@ func userToResponse(u *store.User) userResponse {
 		Name:         u.Name,
 		Role:         string(u.Role),
 		AuthProvider: u.AuthProvider,
+		HasPassword:  u.PasswordHash != nil,
 		CreatedAt:    formatRFC3339(u.CreatedAt),
 		UpdatedAt:    formatRFC3339(u.UpdatedAt),
 	}

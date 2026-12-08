@@ -170,6 +170,13 @@ func TestOpenAPIContract(t *testing.T) {
 	suite.cookies = loginEx.Recorder.Result().Cookies()
 
 	requireStatus(t, suite.check("getCurrentUser", http.MethodGet, "/api/v1/auth/me", nil, suite.cookies, ""), http.StatusOK)
+	requireStatus(t, suite.check("listOwnIdentities", http.MethodGet, "/api/v1/auth/identities", nil, suite.cookies, ""), http.StatusOK)
+	requireStatus(t, suite.check("startIdentityLink", http.MethodPost, "/api/v1/auth/identities/unknown/link", nil, nil, ""), http.StatusUnauthorized)
+	requireStatus(t, suite.check("confirmIdentityLink", http.MethodPost, "/api/v1/auth/identities/confirm", map[string]string{"state": "state", "provider": "unknown"}, nil, ""), http.StatusUnauthorized)
+	requireStatus(t, suite.check("unlinkOwnIdentity", http.MethodDelete, "/api/v1/auth/identities/00000000-0000-0000-0000-000000000000", nil, nil, ""), http.StatusUnauthorized)
+	requireStatus(t, suite.check("listUserIdentities", http.MethodGet, "/api/v1/users/00000000-0000-0000-0000-000000000000/identities", nil, nil, ""), http.StatusUnauthorized)
+	requireStatus(t, suite.check("provisionUserIdentity", http.MethodPost, "/api/v1/users/00000000-0000-0000-0000-000000000000/identities", map[string]any{"provider": "unknown", "subject": "subject", "confirm": true}, nil, ""), http.StatusUnauthorized)
+	requireStatus(t, suite.check("unlinkUserIdentity", http.MethodDelete, "/api/v1/users/00000000-0000-0000-0000-000000000000/identities/00000000-0000-0000-0000-000000000000", nil, nil, ""), http.StatusUnauthorized)
 
 	productCode := fmt.Sprintf("contract-product-%d", time.Now().UnixNano())
 	productEx := suite.check("createProduct", http.MethodPost, "/api/v1/products", map[string]any{

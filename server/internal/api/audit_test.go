@@ -55,6 +55,14 @@ func isMutatingMethodForTest(method string) bool {
 
 func isExcludedFromAudit(route string) bool {
 	switch route {
+	// Link initiation creates only an ephemeral transaction. Identity mutations
+	// write their audit records atomically in the store rather than middleware.
+	case "/api/v1/auth/identities/{provider}/link",
+		"/api/v1/auth/identities/confirm",
+		"/api/v1/auth/identities/{identity_id}",
+		"/api/v1/users/{id}/identities",
+		"/api/v1/users/{id}/identities/{identity_id}":
+		return true
 	case "/api/v1/auth/login",
 		"/api/v1/auth/oidc/login",
 		"/api/v1/auth/oidc/callback",

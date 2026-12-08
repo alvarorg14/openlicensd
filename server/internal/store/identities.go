@@ -63,8 +63,8 @@ func (s *Store) CreateUserIdentity(ctx context.Context, i UserIdentity) (*UserId
 	}
 	return result, nil
 }
-func (s *Store) UpdateIdentityProfile(ctx context.Context, id uuid.UUID, email *string, verified *bool, username *string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE user_identities SET email=$2,email_verified=$3,preferred_username=$4,updated_at=NOW() WHERE id=$1`, id, email, verified, username)
+func (s *Store) UpdateIdentityProfile(ctx context.Context, id uuid.UUID, email *string, verified *bool, username, tenantID, objectID *string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE user_identities SET email=$2,email_verified=$3,preferred_username=$4,tenant_id=$5,object_id=$6,updated_at=NOW() WHERE id=$1`, id, email, verified, username, tenantID, objectID)
 	return err
 }
 func (s *Store) UpdateIdentityLastLogin(ctx context.Context, id uuid.UUID) error {
