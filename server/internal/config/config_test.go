@@ -779,3 +779,51 @@ func TestEntraOIDCConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedOIDCProviders(t *testing.T) {
+	setRequiredDatabaseEnv(t)
+	t.Setenv("OPENLICENSD_OIDC_ENABLED", "true")
+	t.Setenv("OPENLICENSD_OIDC_PROVIDERS", "first,second,disabled")
+	t.Setenv("OPENLICENSD_OIDC_LEGACY_ISSUER", "https://historical.example")
+	for _, id := range []string{"FIRST", "SECOND"} {
+		t.Setenv("OPENLICENSD_OIDC_"+id+"_ISSUER_URL", "https://"+strings.ToLower(id)+".example")
+		t.Setenv("OPENLICENSD_OIDC_"+id+"_CLIENT_ID", "client-"+id)
+		t.Setenv("OPENLICENSD_OIDC_"+id+"_CLIENT_SECRET", "secret-"+id)
+		t.Setenv("OPENLICENSD_OIDC_"+id+"_REDIRECT_URL", "https://app.example/api/v1/auth/oidc/"+strings.ToLower(id)+"/callback")
+	}
+	t.Setenv("OPENLICENSD_OIDC_DISABLED_ENABLED", "false")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OIDC.LegacyIssuer != "https://historical.example" {
+		t.Fatal("legacy issuer not retained")
+	}
+	providers := cfg.OIDC.EffectiveProviders()
+	if len(providers) != 2 || providers[0].ID != "first" || providers[1].ID != "second" || providers[0].ClientSecret == providers[1].ClientSecret {
+		t.Fatalf("providers: %+v", providers)
+	}
+	t.Setenv("OPENLICENSD_OIDC_ISSUER_URL", "https://legacy.example")
+	if _, err = config.Load(); err == nil {
+		t.Fatal("mixed configuration accepted")
+	}
+	t.Setenv("OPENLICENSD_OIDC_ISSUER_URL", "")
+	t.Setenv("OPENLICENSD_OIDC_PROVIDERS", "first,first")
+	if _, err = config.Load(); err == nil {
+		t.Fatal("duplicate ID accepted")
+	}
+	t.Setenv("OPENLICENSD_OIDC_PROVIDERS", "default")
+	if _, err = config.Load(); err == nil {
+		t.Fatal("reserved ID accepted")
+	}
+	t.Setenv("OPENLICENSD_OIDC_PROVIDERS", "first,second")
+	t.Setenv("OPENLICENSD_OIDC_SECOND_ISSUER_URL", "https://first.example")
+	if _, err = config.Load(); err == nil {
+		t.Fatal("duplicate issuer accepted")
+	}
+	t.Setenv("OPENLICENSD_OIDC_SECOND_ISSUER_URL", "https://second.example")
+	t.Setenv("OPENLICENSD_OIDC_SECOND_REDIRECT_URL", "https://app.example/api/v1/auth/oidc/first/callback")
+	if _, err = config.Load(); err == nil {
+		t.Fatal("wrong callback path accepted")
+	}
+}

@@ -45,8 +45,8 @@ export const useAuth = () => {
       providers.value = res
       return res
     } catch {
-      providers.value = { local: true, oidc: false }
-      return providers.value
+      providers.value = { local: false, oidc: false }
+      return null
     }
   }
 

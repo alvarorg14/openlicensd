@@ -24,6 +24,8 @@ type HarborConfig struct {
 }
 
 type OIDCConfig struct {
+	ID                                                     string
+	Providers                                              []OIDCConfig
 	ProviderType, IdentityPolicy, EmailAuthority, TenantID string
 	AdminSubjects, AdminObjectIDs                          []string
 	AutoProvision, AutoLinkByEmail                         bool
@@ -177,6 +179,9 @@ func Load() (*Config, error) {
 		},
 	}
 
+	if err := cfg.OIDC.loadProviders(env); err != nil {
+		return nil, err
+	}
 	if err := env.Err(); err != nil {
 		return nil, err
 	}
@@ -231,10 +236,10 @@ func Load() (*Config, error) {
 			cfg.OIDC.EmailAuthority = "google"
 		}
 	}
-	if err := cfg.OIDC.validate(); err != nil {
+	if err := cfg.OIDC.validateProviders(); err != nil {
 		return nil, err
 	}
-	if !cfg.LocalLoginEnabled && !cfg.OIDC.Enabled {
+	if !cfg.LocalLoginEnabled && (!cfg.OIDC.Enabled || len(cfg.OIDC.EffectiveProviders()) == 0) {
 		return nil, fmt.Errorf("at least one login method must be enabled: set OPENLICENSD_LOCAL_LOGIN_ENABLED or OPENLICENSD_OIDC_ENABLED")
 	}
 

@@ -173,6 +173,13 @@ func (s *Service) CreateSessionForUser(ctx context.Context, user *store.User, au
 	return s.createSession(ctx, user, authProvider, userAgent, clientIP)
 }
 
+func (s *Service) CreateOIDCSessionForUser(ctx context.Context, user *store.User, providerID string, identityID uuid.UUID, userAgent, clientIP string) (*SessionTokens, error) {
+	if user.DisabledAt != nil {
+		return nil, errors.New("user is disabled")
+	}
+	return s.createSessionWithIdentity(ctx, user, store.AuthProviderOIDC, userAgent, clientIP, &providerID, &identityID)
+}
+
 type SessionTokens struct {
 	SessionToken string
 	CSRFToken    string
@@ -180,6 +187,9 @@ type SessionTokens struct {
 }
 
 func (s *Service) createSession(ctx context.Context, user *store.User, authProvider, userAgent, clientIP string) (*SessionTokens, error) {
+	return s.createSessionWithIdentity(ctx, user, authProvider, userAgent, clientIP, nil, nil)
+}
+func (s *Service) createSessionWithIdentity(ctx context.Context, user *store.User, authProvider, userAgent, clientIP string, providerID *string, identityID *uuid.UUID) (*SessionTokens, error) {
 	sessionToken, err := generateToken()
 	if err != nil {
 		return nil, err
@@ -200,7 +210,12 @@ func (s *Service) createSession(ctx context.Context, user *store.User, authProvi
 		ip = &clientIP
 	}
 
-	sess, err := s.store.CreateSession(ctx, user.ID, tokenHash, authProvider, ua, ip, expiresAt)
+	var sess *store.Session
+	if providerID != nil && identityID != nil {
+		sess, err = s.store.CreateOIDCSession(ctx, user.ID, tokenHash, *providerID, *identityID, ua, ip, expiresAt)
+	} else {
+		sess, err = s.store.CreateSession(ctx, user.ID, tokenHash, authProvider, ua, ip, expiresAt)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +341,7 @@ func (s *Service) authenticateSession(r *http.Request) (*Principal, error) {
 		Email:        user.Email,
 		Name:         user.Name,
 		Role:         user.Role,
-		AuthProvider: user.AuthProvider,
+		AuthProvider: sess.AuthProvider,
 		PictureURL:   user.PictureURL,
 		SessionID:    sess.ID,
 		HasPassword:  user.PasswordHash != nil,

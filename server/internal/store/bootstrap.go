@@ -23,9 +23,13 @@ func BootstrapAdmin(ctx context.Context, st *Store, cfg *config.Config) error {
 		return nil
 	}
 
-	if !cfg.LocalLoginEnabled && cfg.OIDC.Enabled && cfg.OIDC.AutoProvision && cfg.OIDC.ProviderType == "entra" && cfg.OIDC.IdentityPolicy == "trusted_issuer" && (len(cfg.OIDC.AdminSubjects) > 0 || len(cfg.OIDC.AdminObjectIDs) > 0) {
-		slog.Default().Info("awaiting first OIDC administrator")
-		return nil
+	if !cfg.LocalLoginEnabled {
+		for _, p := range cfg.OIDC.EffectiveProviders() {
+			if p.AutoProvision && p.ProviderType == "entra" && p.IdentityPolicy == "trusted_issuer" && (len(p.AdminSubjects) > 0 || len(p.AdminObjectIDs) > 0) {
+				slog.Default().Info("awaiting first OIDC administrator")
+				return nil
+			}
+		}
 	}
 	if cfg.BootstrapAdmin.Email == "" || cfg.BootstrapAdmin.PasswordHash == "" {
 		return fmt.Errorf("no users exist: set OPENLICENSD_BOOTSTRAP_ADMIN_EMAIL and OPENLICENSD_BOOTSTRAP_ADMIN_PASSWORD_HASH to seed the first admin (generate hash with: make hash-password PASSWORD=yourpassword)")

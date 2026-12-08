@@ -200,6 +200,52 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
       security: []
 
+  /api/v1/auth/oidc/{provider}/login:
+    get:
+      tags: [Auth]
+      summary: Start login with a named OIDC provider
+      operationId: oidcProviderLogin
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z][a-z0-9_]{0,31}$'
+        - name: return_to
+          in: query
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to identity provider
+        "404":
+          description: Provider is unknown or disabled
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+      security: []
+
+  /api/v1/auth/oidc/{provider}/callback:
+    get:
+      tags: [Auth]
+      summary: Complete a named OIDC provider login
+      operationId: oidcProviderCallback
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z][a-z0-9_]{0,31}$'
+      responses:
+        "302":
+          description: Redirect to app or login page on failure
+        "404":
+          description: Provider is unknown or disabled
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+      security: []
+
   /api/v1/auth/me:
     get:
       tags: [Auth]
@@ -2607,12 +2653,26 @@ components:
         oidc:
           type: boolean
           description: Whether OIDC SSO is enabled
+        oidc_providers:
+          type: array
+          items:
+            type: object
+            required: [id, name, type, login_url]
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              type:
+                type: string
+              login_url:
+                type: string
         oidc_name:
           type: string
-          description: SSO button label (present when oidc is true)
+          description: Legacy SSO button label (present for the default provider)
         oidc_login_url:
           type: string
-          description: URL to start OIDC login (present when oidc is true)
+          description: Legacy login URL (present for the default provider)
 
     CreateLicenseRequest:
       type: object

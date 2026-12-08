@@ -446,6 +446,32 @@
             "enabled": {
               "type": "boolean"
             },
+            "providers": {
+              "type": "object",
+              "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,31}$"},
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {"type": "boolean"},
+                  "name": {"type": "string"},
+                  "type": {"type": "string"},
+                  "issuerUrl": {"type": "string"},
+                  "clientId": {"type": "string"},
+                  "redirectUrl": {"type": "string"},
+                  "scopes": {"type": "array", "items": {"type": "string"}},
+                  "identityPolicy": {"type": "string"},
+                  "emailAuthority": {"type": "string"},
+                  "tenantId": {"type": "string"},
+                  "autoProvision": {"type": "boolean"},
+                  "autoLinkByEmail": {"type": "boolean"},
+                  "defaultRole": {"type": "string"},
+                  "adminEmails": {"type": "array", "items": {"type": "string"}},
+                  "adminSubjects": {"type": "array", "items": {"type": "string"}},
+                  "adminObjectIds": {"type": "array", "items": {"type": "string"}}
+                }
+              }
+            },
             "providerType": {"type": "string"},
             "identityPolicy": {"type": "string"},
             "emailAuthority": {"type": "string"},
@@ -506,6 +532,7 @@
             "bootstrapAdminPasswordHash": {
               "type": "string"
             },
+            "oidcClientSecrets": {"type": "object", "additionalProperties": {"type": "string"}},
             "oidcClientSecret": {
               "type": "string"
             },

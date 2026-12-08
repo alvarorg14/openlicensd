@@ -102,7 +102,7 @@ func (s *Store) ProvisionOIDCUser(ctx context.Context, accountEmail *string, nam
 	if err != nil {
 		return nil, mapInsertError(err)
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id) VALUES ($1,'default',$2,$3,$4,$5,$6,$7,$8)`, u.ID, identity.Issuer, identity.Subject, identity.Email, identity.EmailVerified, identity.PreferredUsername, identity.TenantID, identity.ObjectID)
+	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id) VALUES ($1,COALESCE(NULLIF($9,''),'default'),$2,$3,$4,$5,$6,$7,$8)`, u.ID, identity.Issuer, identity.Subject, identity.Email, identity.EmailVerified, identity.PreferredUsername, identity.TenantID, identity.ObjectID, identity.ProviderID)
 	if err != nil {
 		return nil, mapInsertError(err)
 	}
@@ -197,7 +197,7 @@ func (s *Store) LinkOIDCByEmail(ctx context.Context, userID uuid.UUID, i UserIde
 	if exists {
 		return nil, fmt.Errorf("account cannot be linked")
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id) VALUES ($1,'default',$2,$3,$4,$5,$6,$7,$8)`, userID, i.Issuer, i.Subject, i.Email, i.EmailVerified, i.PreferredUsername, i.TenantID, i.ObjectID)
+	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id) VALUES ($1,COALESCE(NULLIF($9,''),'default'),$2,$3,$4,$5,$6,$7,$8)`, userID, i.Issuer, i.Subject, i.Email, i.EmailVerified, i.PreferredUsername, i.TenantID, i.ObjectID, i.ProviderID)
 	if err != nil {
 		return nil, mapInsertError(err)
 	}

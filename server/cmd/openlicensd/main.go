@@ -77,6 +77,24 @@ func main() {
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case <-ticker.C:
+				cleanupCtx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
+				_, err := st.DeleteExpiredOIDCTransactions(cleanupCtx)
+				cancel()
+				if err != nil && bgCtx.Err() == nil {
+					logger.Warn("OIDC transaction cleanup failed", slog.Any("err", err))
+				}
+			}
+		}
+	}()
+
 	if interval := cfg.SessionCleanupInterval(); interval > 0 {
 		go maintenance.NewSessionCleaner(st, interval, logger).Run(bgCtx)
 		logger.Info("session cleanup enabled", slog.Duration("interval", interval))

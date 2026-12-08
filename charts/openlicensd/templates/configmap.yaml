@@ -54,7 +54,36 @@ data:
   {{- end }}
   OPENLICENSD_OIDC_ENABLED: {{ .Values.config.oidc.enabled | quote }}
   OPENLICENSD_OIDC_LEGACY_ISSUER: {{ .Values.config.oidc.legacyIssuer | quote }}
-  {{- if .Values.config.oidc.enabled }}
+  {{- if and .Values.config.oidc.enabled .Values.config.oidc.providers }}
+  {{- if or .Values.config.oidc.issuerUrl .Values.config.oidc.clientId .Values.config.oidc.redirectUrl .Values.config.oidc.adminEmails .Values.config.oidc.adminSubjects .Values.config.oidc.adminObjectIds .Values.config.oidc.tenantId (ne .Values.config.oidc.providerType "generic") (ne .Values.config.oidc.identityPolicy "verified_email") .Values.config.oidc.emailAuthority (ne .Values.config.oidc.defaultRole "viewer") (ne .Values.config.oidc.providerName "SSO") (ne .Values.config.oidc.scopes "openid,profile,email") (not .Values.config.oidc.autoProvision) .Values.config.oidc.autoLinkByEmail .Values.secret.data.oidcClientSecret }}
+  {{- fail "config.oidc.providers cannot be combined with legacy OIDC provider values" }}
+  {{- end }}
+  OPENLICENSD_OIDC_PROVIDERS: {{ keys .Values.config.oidc.providers | sortAlpha | join "," | quote }}
+  {{- range $id := keys .Values.config.oidc.providers | sortAlpha }}
+  {{- $p := index $.Values.config.oidc.providers $id }}
+  {{- $prefix := printf "OPENLICENSD_OIDC_%s_" (upper $id) }}
+  {{- $enabled := true }}
+  {{- if hasKey $p "enabled" }}{{ $enabled = $p.enabled }}{{ end }}
+  {{ $prefix }}ENABLED: {{ $enabled | quote }}
+  {{- if $enabled }}
+  {{ $prefix }}NAME: {{ default $id $p.name | quote }}
+  {{ $prefix }}TYPE: {{ default "generic" $p.type | quote }}
+  {{ $prefix }}ISSUER_URL: {{ required (printf "issuerUrl required for %s" $id) $p.issuerUrl | quote }}
+  {{ $prefix }}CLIENT_ID: {{ required (printf "clientId required for %s" $id) $p.clientId | quote }}
+  {{ $prefix }}REDIRECT_URL: {{ required (printf "redirectUrl required for %s" $id) $p.redirectUrl | quote }}
+  {{ $prefix }}SCOPES: {{ default (list "openid" "profile" "email") $p.scopes | join "," | quote }}
+  {{ $prefix }}IDENTITY_POLICY: {{ default "verified_email" $p.identityPolicy | quote }}
+  {{ $prefix }}EMAIL_AUTHORITY: {{ default "" $p.emailAuthority | quote }}
+  {{ $prefix }}TENANT_ID: {{ default "" $p.tenantId | quote }}
+  {{ $prefix }}AUTO_PROVISION: {{ if hasKey $p "autoProvision" }}{{ $p.autoProvision | quote }}{{ else }}"true"{{ end }}
+  {{ $prefix }}AUTO_LINK_BY_EMAIL: {{ if hasKey $p "autoLinkByEmail" }}{{ $p.autoLinkByEmail | quote }}{{ else }}"false"{{ end }}
+  {{ $prefix }}DEFAULT_ROLE: {{ default "viewer" $p.defaultRole | quote }}
+  {{ $prefix }}ADMIN_EMAILS: {{ default list $p.adminEmails | join "," | quote }}
+  {{ $prefix }}ADMIN_SUBJECTS: {{ default list $p.adminSubjects | join "," | quote }}
+  {{ $prefix }}ADMIN_OBJECT_IDS: {{ default list $p.adminObjectIds | join "," | quote }}
+  {{- end }}
+  {{- end }}
+  {{- else if .Values.config.oidc.enabled }}
   OPENLICENSD_OIDC_PROVIDER_TYPE: {{ .Values.config.oidc.providerType | quote }}
   OPENLICENSD_OIDC_IDENTITY_POLICY: {{ .Values.config.oidc.identityPolicy | quote }}
   OPENLICENSD_OIDC_EMAIL_AUTHORITY: {{ .Values.config.oidc.emailAuthority | quote }}

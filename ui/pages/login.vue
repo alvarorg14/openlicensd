@@ -46,20 +46,21 @@
             />
 
             <UButton
-              v-if="providers?.oidc && providers.oidc_login_url"
+              v-for="provider in oidcProviders"
+              :key="provider.id"
               block
               size="lg"
               color="neutral"
               variant="outline"
-              icon="i-lucide-log-in"
+              :icon="provider.type === 'google' ? 'i-lucide-globe' : provider.type === 'entra' ? 'i-lucide-building-2' : 'i-lucide-log-in'"
               class="transition-app"
-              @click="startSSO"
+              @click="startSSO(provider.login_url)"
             >
-              Sign in with {{ providers.oidc_name ?? 'SSO' }}
+              Sign in with {{ provider.name }}
             </UButton>
 
             <div
-              v-if="providers?.oidc && providers?.local"
+              v-if="oidcProviders.length > 0 && providers?.local"
               class="relative flex items-center py-1"
             >
               <div class="flex-grow border-t border-default" />
@@ -151,18 +152,27 @@ onMounted(async () => {
     return
   }
 
-  await fetchProviders()
+  const discovered = await fetchProviders()
+  if (!discovered) {
+    error.value = 'Sign-in methods are temporarily unavailable. Please try again.'
+    return
+  }
 
   if (route.query.error === 'sso_failed') {
     error.value = 'Single sign-on failed. Please try again or use your email and password.'
   }
 })
 
-const startSSO = () => {
-  if (!providers.value?.oidc_login_url) {
-    return
+const oidcProviders = computed(() => {
+  if (providers.value?.oidc_providers) return providers.value.oidc_providers
+  if (providers.value?.oidc && providers.value.oidc_login_url) {
+    return [{ id: 'default', name: providers.value.oidc_name ?? 'SSO', type: 'generic', login_url: providers.value.oidc_login_url }]
   }
-  window.location.href = providers.value.oidc_login_url
+  return []
+})
+
+const startSSO = (url: string) => {
+  if (url.startsWith('/api/v1/auth/oidc/') && !url.startsWith('//')) window.location.href = url
 }
 
 const onSubmit = async () => {
