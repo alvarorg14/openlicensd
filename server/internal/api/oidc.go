@@ -240,7 +240,7 @@ func decryptOIDCFlow(key, state string, data []byte) (oidcFlowPayload, error) {
 }
 func sanitizeReturnTo(value string) string {
 	value = strings.TrimSpace(value)
-	if value == "" || len(value) > 2048 || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.Contains(value, "://") {
+	if value == "" || len(value) > 2048 || value[0] != '/' || (len(value) > 1 && (value[1] == '/' || value[1] == '\\')) || strings.Contains(value, "://") {
 		return ""
 	}
 	parsed, err := url.Parse(value)
