@@ -872,6 +872,37 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": {description: User not found}
 
+  /api/v1/users/{id}/related-accounts:
+    get:
+      tags: [Users]
+      summary: Find potential related accounts by observed or account email
+      description: Administrator-only informational matches; matching email does not establish common ownership. At most 20 accounts are returned.
+      operationId: listRelatedAccounts
+      security: [{sessionAuth: []}, {bearerAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Potential matches
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts]
+                properties:
+                  accounts:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: {type: string, format: uuid}
+                        name: {type: string}
+        "400": {description: Invalid user ID}
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": {description: User not found}
+
   /api/v1/users/{id}/identities:
     parameters:
       - name: id
@@ -2725,6 +2756,7 @@ components:
         auth_provider:
           type: string
           example: local
+          description: Authentication provider used by the current session.
         has_password:
           type: boolean
           description: Whether the account has a local password (false for OIDC-only accounts)
@@ -2742,6 +2774,14 @@ components:
             auth_method:
               type: string
               const: session
+            session_authentication:
+              type: object
+              description: Actual session method. Provider and identity are null when not recorded.
+              required: [type, provider_id, identity_id]
+              properties:
+                type: {type: string, enum: [local, oidc]}
+                provider_id: {type: ["string", "null"]}
+                identity_id: {type: ["string", "null"], format: uuid}
             server_version:
               type: string
               description: Server build version ("dev" for unreleased builds)
@@ -2794,10 +2834,21 @@ components:
         auth_provider:
           type: string
           example: local
-          description: Authentication provider (`local` or `oidc`)
+          description: Historical account provider, retained for compatibility; it does not enumerate usable sign-in methods.
         has_password:
           type: boolean
           description: Whether the user has a local password
+        authentication_methods:
+          type: array
+          description: Present in the paginated user list when methods exist; availability reflects account and provider configuration.
+          items:
+            type: object
+            required: [type, provider_id, provider_name, available]
+            properties:
+              type: {type: string, enum: [local, oidc]}
+              provider_id: {type: ["string", "null"]}
+              provider_name: {type: string}
+              available: {type: boolean}
         disabled_at:
           type: string
           format: date-time
@@ -3067,6 +3118,10 @@ components:
         subject: {type: string}
         tenant_id: {type: ["string", "null"]}
         object_id: {type: ["string", "null"]}
+        email: {type: ["string", "null"], description: Provider-observed email; distinct from the account email.}
+        email_verified: {type: ["boolean", "null"], description: "Provider verification assertion, if supplied."}
+        preferred_username: {type: ["string", "null"]}
+        configured_email_authority: {type: ["string", "null"], description: Current provider policy; not an assertion that historical observed email is authoritative.}
         created_at: {type: string, format: date-time}
         last_login_at: {type: ["string", "null"], format: date-time}
         available: {type: boolean}

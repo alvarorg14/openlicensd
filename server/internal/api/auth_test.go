@@ -208,13 +208,17 @@ func TestGetCurrentUserIncludesServerVersion(t *testing.T) {
 		t.Fatalf("decode auth/me: %v", err)
 	}
 
-	for _, key := range []string{"id", "email", "name", "role", "auth_provider", "auth_method", "has_password", "picture_url", "server_version"} {
+	for _, key := range []string{"id", "email", "name", "role", "auth_provider", "auth_method", "has_password", "picture_url", "server_version", "session_authentication"} {
 		if _, ok := me[key]; !ok {
 			t.Fatalf("session auth/me missing %q: %#v", key, me)
 		}
 	}
 	if me["auth_method"] != string(auth.AuthMethodSession) {
 		t.Fatalf("auth_method=%v want session", me["auth_method"])
+	}
+	sessionAuth, ok := me["session_authentication"].(map[string]any)
+	if !ok || sessionAuth["type"] != "local" || sessionAuth["provider_id"] != nil || sessionAuth["identity_id"] != nil {
+		t.Fatalf("session authentication=%v", me["session_authentication"])
 	}
 	if _, ok := me["token_id"]; ok {
 		t.Fatalf("session auth/me must not include token_id: %#v", me["token_id"])

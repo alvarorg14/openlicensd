@@ -15,7 +15,7 @@ func TestUnlinkProtectsUsableMethodsAndRevokesSessions(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	suffix := uuid.NewString()
-	user, err := st.CreateUserWithIdentity(ctx, "unlink-"+suffix+"@example.com", "OIDC", store.RoleViewer, "https://one.example", suffix)
+	user, err := createUserWithIdentity(ctx, st, "unlink-"+suffix+"@example.com", "OIDC", store.RoleViewer, "https://one.example", suffix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestConcurrentUnlinksCannotRemoveAllMethods(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	suffix := uuid.NewString()
-	user, err := st.CreateUserWithIdentity(ctx, "parallel-"+suffix+"@example.com", "OIDC", store.RoleViewer, "https://one.example", suffix)
+	user, err := createUserWithIdentity(ctx, st, "parallel-"+suffix+"@example.com", "OIDC", store.RoleViewer, "https://one.example", suffix)
 	if err != nil {
 		t.Fatal(err)
 	}

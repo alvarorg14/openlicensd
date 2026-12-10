@@ -97,9 +97,6 @@ func (s *Server) startOIDCFlow(w http.ResponseWriter, r *http.Request, p *oidcPr
 	if err != nil {
 		return "", err
 	}
-	if _, err = s.store.DeleteExpiredOIDCTransactions(r.Context()); err != nil {
-		return "", err
-	}
 	tx := store.OIDCTransaction{Purpose: flow.Purpose, BindingHash: oidcStateHash(key), ProviderID: p.config.ID, Issuer: p.config.IssuerURL, ClientID: p.config.ClientID, RedirectURL: p.config.RedirectURL, Payload: payload, ExpiresAt: time.Now().Add(oidcFlowMaxAge)}
 	if err = s.store.CreateOIDCTransaction(r.Context(), oidcStateHash(state), tx); err != nil {
 		return "", err
@@ -118,6 +115,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	logger := logging.FromContext(r.Context()).With(slog.String("provider_id", p.config.ID))
+	r = r.WithContext(logging.ContextWithLogger(r.Context(), logger.With(slog.String("operation", "callback"))))
 	started := time.Now()
 	outcome := "failure"
 	defer func() { s.metrics.RecordOIDCCallback(p.config.ID, outcome, time.Since(started)) }()
@@ -155,6 +154,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		redirectSSOError(w, r, "transaction_invalid")
 		return
 	}
+	r = r.WithContext(logging.ContextWithLogger(r.Context(), logger.With(slog.String("operation", payload.Purpose))))
 	if len(query["iss"]) > 1 || (len(query["iss"]) == 1 && query.Get("iss") != p.config.IssuerURL) || len(query["error"]) > 1 || (len(query["error"]) > 0 && len(query["code"]) > 0) {
 		redirectOIDCFlowError(w, r, payload.Purpose, "callback_invalid")
 		return
@@ -173,20 +173,20 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusGatewayTimeout, "request timeout")
 			return
 		}
-		redirectOIDCFlowError(w, r, payload.Purpose, "exchange_failed")
+		reason := "exchange_failed"
+		if errors.Is(err, appoidc.ErrTokenValidation) {
+			reason = "token_validation_failed"
+		}
+		redirectOIDCFlowError(w, r, payload.Purpose, reason)
 		return
 	}
 	policy := appoidc.Policy{Type: p.config.ProviderType, IdentityPolicy: p.config.IdentityPolicy, EmailAuthority: p.config.EmailAuthority, Issuer: p.config.IssuerURL, TenantID: p.config.TenantID}
 	if err = policy.Validate(claims); err != nil {
-		if errors.Is(err, appoidc.ErrEmailUnverified) {
-			redirectOIDCFlowError(w, r, payload.Purpose, "email_unverified")
-		} else {
-			redirectOIDCFlowError(w, r, payload.Purpose, "identity_policy_failed")
-		}
+		redirectOIDCFlowError(w, r, payload.Purpose, oidcPolicyReason(err))
 		return
 	}
 	claims.ProviderID = p.config.ID
-	if !auth.OIDCAccessAllowed(p.config, claims) {
+	if !auth.OIDCAccessAllowed(r.Context(), p.config, claims) {
 		redirectOIDCFlowError(w, r, payload.Purpose, "access_denied")
 		return
 	}
@@ -225,20 +225,16 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	user, err := auth.ResolveOIDCUser(r.Context(), s.store, p.config, policy, claims)
+	resolved, err := auth.ResolveOIDCUser(r.Context(), s.store, p.config, policy, claims)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeError(w, http.StatusGatewayTimeout, "request timeout")
 			return
 		}
-		redirectSSOError(w, r, "user_resolution_failed")
+		redirectSSOError(w, r, oidcResolutionReason(err))
 		return
 	}
-	identity, err := s.store.GetIdentityByIssuerAndSubject(r.Context(), claims.Issuer, claims.Subject)
-	if err != nil || identity == nil || identity.UserID != user.ID {
-		redirectSSOError(w, r, "identity_missing")
-		return
-	}
+	user, identity := resolved.User, resolved.Identity
 	tokens, err := s.auth.CreateOIDCSessionForUser(r.Context(), user, p.config.ID, identity.ID, r.UserAgent(), s.clientIP.From(r))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -326,6 +322,42 @@ func sanitizeReturnTo(value string) string {
 	}
 	return value
 }
+func oidcPolicyReason(err error) string {
+	switch {
+	case errors.Is(err, appoidc.ErrEmailMissing):
+		return "email_missing"
+	case errors.Is(err, appoidc.ErrEmailUnverified):
+		return "email_unverified"
+	case errors.Is(err, appoidc.ErrInvalidTenant):
+		return "invalid_tenant"
+	case errors.Is(err, appoidc.ErrInvalidObjectID):
+		return "invalid_object_id"
+	default:
+		return "identity_policy_failed"
+	}
+}
+
+func oidcResolutionReason(err error) string {
+	switch {
+	case errors.Is(err, auth.ErrAccountLinkRequired):
+		return "account_link_required"
+	case errors.Is(err, auth.ErrAutoProvisionDisabled):
+		return "auto_provision_disabled"
+	case errors.Is(err, auth.ErrUserDisabled):
+		return "user_disabled"
+	case errors.Is(err, auth.ErrIdentityRevoked):
+		return "identity_revoked"
+	case errors.Is(err, auth.ErrIdentityDetached):
+		return "identity_detached"
+	case errors.Is(err, store.ErrIdentityInactive):
+		return "identity_inactive"
+	case errors.Is(err, auth.ErrIdentityConflict), errors.Is(err, store.ErrConflict):
+		return "identity_conflict"
+	default:
+		return "store_error"
+	}
+}
+
 func redirectOIDCFlowError(w http.ResponseWriter, r *http.Request, purpose, reason string) {
 	if purpose == "reauth" {
 		logging.FromContext(r.Context()).Warn("oidc reauthentication failed", slog.String("reason", reason))

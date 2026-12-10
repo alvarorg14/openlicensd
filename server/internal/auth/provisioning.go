@@ -2,17 +2,32 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
+	"github.com/alvarorg14/openlicensd/server/internal/logging"
 	"github.com/alvarorg14/openlicensd/server/internal/oidc"
 	"github.com/alvarorg14/openlicensd/server/internal/store"
 )
 
-// ResolveOIDCUser uses only validated issuer and subject for identity resolution.
-func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig, policy oidc.Policy, claims *oidc.Claims) (*store.User, error) {
+var (
+	ErrAccountLinkRequired   = errors.New("account linking required")
+	ErrAutoProvisionDisabled = errors.New("automatic provisioning disabled")
+	ErrUserDisabled          = errors.New("user disabled")
+	ErrIdentityRevoked       = errors.New("identity revoked")
+	ErrIdentityDetached      = errors.New("identity detached")
+	ErrIdentityConflict      = errors.New("identity ownership conflict")
+)
+
+type ResolvedOIDCUser struct {
+	*store.User
+	Identity *store.UserIdentity
+}
+
+// ResolveOIDCUser returns the validated issuer/subject identity used by the session.
+func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig, policy oidc.Policy, claims *oidc.Claims) (*ResolvedOIDCUser, error) {
 	identity, err := st.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
 	if err != nil {
 		return nil, err
@@ -20,7 +35,10 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 	var user *store.User
 	if identity != nil {
 		if identity.State != store.IdentityActive {
-			return nil, store.ErrIdentityInactive
+			if identity.State == store.IdentityRevoked {
+				return nil, fmt.Errorf("%w: %w", store.ErrIdentityInactive, ErrIdentityRevoked)
+			}
+			return nil, fmt.Errorf("%w: %w", store.ErrIdentityInactive, ErrIdentityDetached)
 		}
 		user, err = st.GetUserByID(ctx, identity.UserID)
 		if err != nil {
@@ -37,18 +55,29 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 		identityData := store.UserIdentity{ProviderID: cfg.ID, Issuer: claims.Issuer, Subject: claims.Subject, Email: nonempty(claims.Email), EmailVerified: claims.EmailVerified, PreferredUsername: nonempty(claims.PreferredUsername), TenantID: nonempty(claims.TenantID), ObjectID: nonempty(claims.ObjectID)}
 		if existing != nil {
 			if !cfg.AutoLinkByEmail || !policy.CanTrustEmail(claims) {
-				return nil, fmt.Errorf("account linking required")
+				return nil, ErrAccountLinkRequired
 			}
 			user, err = st.LinkOIDCByEmail(ctx, existing.ID, identityData)
 			if err != nil {
-				return nil, err
+				if !errors.Is(err, store.ErrAccountLinkNotAllowed) && !errors.Is(err, store.ErrConflict) {
+					return nil, err
+				}
+				var lookupErr error
+				identity, lookupErr = st.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
+				if lookupErr != nil {
+					return nil, lookupErr
+				}
+				if identity == nil || identity.State != store.IdentityActive || identity.UserID != existing.ID {
+					return nil, ErrAccountLinkRequired
+				}
+				user = existing
 			}
 		} else {
 			if !cfg.AutoProvision {
-				return nil, fmt.Errorf("automatic provisioning disabled")
+				return nil, ErrAutoProvisionDisabled
 			}
 
-			role := initialOIDCRole(cfg, claims)
+			role := initialOIDCRole(ctx, cfg, claims)
 			for _, sub := range cfg.AdminSubjects {
 				if sub == claims.Subject {
 					role = store.RoleAdmin
@@ -66,14 +95,21 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 			if policy.CanTrustEmail(claims) {
 				accountEmail = &claims.Email
 			}
-			user, err = st.ProvisionOIDCUser(ctx, accountEmail, claims.Name, role, identityData)
+			user, err = st.ProvisionOIDCUser(ctx, accountEmail, claims.Name, role, identityData, nonempty(claims.Picture))
 			if err != nil {
-				identity, lookupErr := st.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
+				if !errors.Is(err, store.ErrConflict) {
+					return nil, err
+				}
+				var lookupErr error
+				identity, lookupErr = st.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
 				if lookupErr != nil {
 					return nil, lookupErr
 				}
-				if identity == nil || identity.State != store.IdentityActive {
-					return nil, err
+				if identity == nil {
+					return nil, ErrAccountLinkRequired
+				}
+				if identity.State != store.IdentityActive {
+					return nil, fmt.Errorf("%w: %w", store.ErrIdentityInactive, identityStateError(identity.State))
 				}
 				user, err = st.GetUserByID(ctx, identity.UserID)
 				if err != nil {
@@ -83,32 +119,44 @@ func ResolveOIDCUser(ctx context.Context, st *store.Store, cfg config.OIDCConfig
 		}
 	}
 	if user == nil || user.DisabledAt != nil {
-		return nil, fmt.Errorf("user unavailable")
+		return nil, ErrUserDisabled
 	}
-	identity, err = st.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
-	if err != nil {
-		return nil, err
+	if identity == nil {
+		identity, err = st.GetIdentityByIssuerAndSubject(ctx, claims.Issuer, claims.Subject)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if identity == nil || identity.State != store.IdentityActive || identity.UserID != user.ID {
-		return nil, fmt.Errorf("identity missing or inactive")
+	if identity == nil || identity.UserID != user.ID {
+		return nil, ErrIdentityConflict
+	}
+	if identity.State != store.IdentityActive {
+		return nil, fmt.Errorf("%w: %w", store.ErrIdentityInactive, identityStateError(identity.State))
 	}
 	// Never overwrite an account email, and do not update a profile after the
 	// identity has been detached, revoked, or transferred.
-	user, err = st.SyncOIDCIdentityProfile(ctx, user.ID, identity.ID, claims.Name, nonempty(claims.Picture), nonempty(claims.Email), claims.EmailVerified, nonempty(claims.PreferredUsername), nonempty(claims.TenantID), nonempty(claims.ObjectID))
+	user, err = st.SyncOIDCIdentityProfile(ctx, user.ID, identity.ID, nonempty(claims.Picture), nonempty(claims.Email), claims.EmailVerified, nonempty(claims.PreferredUsername), nonempty(claims.TenantID), nonempty(claims.ObjectID))
 	if err != nil {
 		return nil, err
 	}
-	return user, nil
+	return &ResolvedOIDCUser{User: user, Identity: identity}, nil
 }
 
-func initialOIDCRole(cfg config.OIDCConfig, claims *oidc.Claims) store.Role {
+func identityStateError(state string) error {
+	if state == store.IdentityRevoked {
+		return ErrIdentityRevoked
+	}
+	return ErrIdentityDetached
+}
+
+func initialOIDCRole(ctx context.Context, cfg config.OIDCConfig, claims *oidc.Claims) store.Role {
 	role := store.Role(cfg.DefaultRole)
 	if cfg.RoleMappingClaim == "" {
 		return role
 	}
 	values, ok := claims.AuthorizationValues(cfg.RoleMappingClaim)
 	if !ok {
-		slog.Warn("OIDC role mapping claim missing or incomplete", "provider", cfg.ID, "claim", cfg.RoleMappingClaim)
+		logging.FromContext(ctx).Warn("OIDC role mapping claim missing or incomplete", "claim", cfg.RoleMappingClaim)
 		return role
 	}
 	priority := map[store.Role]int{store.RoleViewer: 1, store.RoleOperator: 2, store.RoleAdmin: 3}
@@ -124,13 +172,13 @@ func initialOIDCRole(cfg config.OIDCConfig, claims *oidc.Claims) store.Role {
 }
 
 // OIDCAccessAllowed is evaluated on every login, independently of role assignment.
-func OIDCAccessAllowed(cfg config.OIDCConfig, claims *oidc.Claims) bool {
+func OIDCAccessAllowed(ctx context.Context, cfg config.OIDCConfig, claims *oidc.Claims) bool {
 	if cfg.AccessPolicyClaim == "" {
 		return true
 	}
 	values, ok := claims.AuthorizationValues(cfg.AccessPolicyClaim)
 	if !ok {
-		slog.Warn("OIDC access policy claim missing or incomplete", "provider", cfg.ID, "claim", cfg.AccessPolicyClaim)
+		logging.FromContext(ctx).Warn("OIDC access policy claim missing or incomplete", "claim", cfg.AccessPolicyClaim)
 		return false
 	}
 	for _, value := range values {

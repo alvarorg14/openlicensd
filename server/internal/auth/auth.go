@@ -50,17 +50,19 @@ type contextKey string
 const principalContextKey contextKey = "principal"
 
 type Principal struct {
-	UserID       uuid.UUID
-	Email        string
-	Name         string
-	Role         store.Role
-	AuthProvider string
-	PictureURL   *string
-	SessionID    uuid.UUID
-	HasPassword  bool
-	AuthMethod   AuthMethod
-	TokenID      uuid.UUID
-	TokenPrefix  string
+	UserID         uuid.UUID
+	Email          string
+	Name           string
+	Role           store.Role
+	AuthProvider   string
+	OIDCProviderID *string
+	UserIdentityID *uuid.UUID
+	PictureURL     *string
+	SessionID      uuid.UUID
+	HasPassword    bool
+	AuthMethod     AuthMethod
+	TokenID        uuid.UUID
+	TokenPrefix    string
 }
 
 func (p *Principal) ActingUserID() *uuid.UUID {
@@ -206,14 +208,6 @@ func (s *Service) logLoginFailure(email, clientIP, reason string) {
 		slog.String("client_ip", clientIP),
 		slog.String("reason", reason),
 	)
-}
-
-// CreateSessionForUser creates a session for an already-authenticated user (e.g. OIDC in Phase 2).
-func (s *Service) CreateSessionForUser(ctx context.Context, user *store.User, authProvider, userAgent, clientIP string) (*SessionTokens, error) {
-	if user.DisabledAt != nil {
-		return nil, errors.New("user is disabled")
-	}
-	return s.createSession(ctx, user, authProvider, userAgent, clientIP)
 }
 
 func (s *Service) CreateOIDCSessionForUser(ctx context.Context, user *store.User, providerID string, identityID uuid.UUID, userAgent, clientIP string) (*SessionTokens, error) {
@@ -408,15 +402,17 @@ func (s *Service) authenticateSession(w http.ResponseWriter, r *http.Request) (*
 	}
 
 	return &Principal{
-		UserID:       user.ID,
-		Email:        user.Email,
-		Name:         user.Name,
-		Role:         user.Role,
-		AuthProvider: sess.AuthProvider,
-		PictureURL:   user.PictureURL,
-		SessionID:    sess.ID,
-		HasPassword:  user.PasswordHash != nil,
-		AuthMethod:   AuthMethodSession,
+		UserID:         user.ID,
+		Email:          user.Email,
+		Name:           user.Name,
+		Role:           user.Role,
+		AuthProvider:   sess.AuthProvider,
+		OIDCProviderID: sess.OIDCProviderID,
+		UserIdentityID: sess.UserIdentityID,
+		PictureURL:     user.PictureURL,
+		SessionID:      sess.ID,
+		HasPassword:    user.PasswordHash != nil,
+		AuthMethod:     AuthMethodSession,
 	}, nil
 }
 

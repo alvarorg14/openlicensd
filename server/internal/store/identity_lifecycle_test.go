@@ -59,7 +59,7 @@ func TestDetachedIdentityIsReservedUntilExplicitRelink(t *testing.T) {
 	if _, err = auth.ResolveOIDCUser(ctx, st, cfg, oidc.Policy{}, claims); !errors.Is(err, store.ErrIdentityInactive) {
 		t.Fatalf("detached login: %v", err)
 	}
-	if _, err = st.ProvisionOIDCUser(ctx, nil, "new", store.RoleAdmin, original); err == nil {
+	if _, err = st.ProvisionOIDCUser(ctx, nil, "new", store.RoleAdmin, original, nil); err == nil {
 		t.Fatal("detached identity was reprovisioned")
 	}
 	other, err := st.CreateUser(ctx, "other@example.com", "Other", &hash, store.RoleViewer, store.AuthProviderLocal, nil)
@@ -137,7 +137,7 @@ func TestConcurrentUnlinkAndSessionCreation(t *testing.T) {
 func TestDeletedUserLeavesRevokedIdentityReservation(t *testing.T) {
 	ctx := context.Background()
 	st, _ := isolatedRecoveryStore(t)
-	user, err := st.CreateUserWithIdentity(ctx, "deleted@example.com", "Deleted", store.RoleViewer, "https://idp.example", "deleted-subject")
+	user, err := createUserWithIdentity(ctx, st, "deleted@example.com", "Deleted", store.RoleViewer, "https://idp.example", "deleted-subject")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestDeletedUserLeavesRevokedIdentityReservation(t *testing.T) {
 	if err != nil || identity == nil || identity.State != store.IdentityRevoked || identity.UserID != uuid.Nil {
 		t.Fatalf("identity=%+v err=%v", identity, err)
 	}
-	if _, err = st.CreateUserWithIdentity(ctx, "replacement@example.com", "Replacement", store.RoleAdmin, "https://idp.example", "deleted-subject"); err == nil {
+	if _, err = createUserWithIdentity(ctx, st, "replacement@example.com", "Replacement", store.RoleAdmin, "https://idp.example", "deleted-subject"); err == nil {
 		t.Fatal("deleted user's identity was reprovisioned")
 	}
 }
@@ -298,7 +298,7 @@ func TestAdminIdentityRevocationRestoreAndRelease(t *testing.T) {
 	if existing, err := st.GetIdentityByID(ctx, identity.ID); err != nil || existing != nil {
 		t.Fatalf("released identity=%+v err=%v", existing, err)
 	}
-	replacement, err := st.CreateUserWithIdentity(ctx, "replacement@example.com", "Replacement", store.RoleOperator, identity.Issuer, identity.Subject)
+	replacement, err := createUserWithIdentity(ctx, st, "replacement@example.com", "Replacement", store.RoleOperator, identity.Issuer, identity.Subject)
 	if err != nil || replacement.ID == target.ID || replacement.Role != store.RoleOperator {
 		t.Fatalf("replacement=%+v err=%v", replacement, err)
 	}
