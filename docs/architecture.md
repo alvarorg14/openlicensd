@@ -293,12 +293,12 @@ sequenceDiagram
   IdP-->>Browser: 302 back with code
   Browser->>API: GET /api/v1/auth/oidc/callback
   API->>IdP: exchange code, verify ID token
-  API->>API: require email_verified=true
-  API->>API: find by external_id, else link by email, else create
+  API->>API: validate provider identity and access policy
+  API->>API: resolve active issuer + subject, or apply provisioning policy
   API-->>Browser: session + CSRF cookies, 302 to app
 ```
 
-OIDC authenticates users but does not authorize them: roles remain local and are managed in the Users UI. See [oidc-sso.md](oidc-sso.md) for provider setup.
+The `user_identities` table is authoritative; legacy `users.auth_provider` and `users.external_id` columns remain for compatibility and historical migration. Removing them requires a separate compatibility decision and migration. OIDC identities are resolved by issuer and subject. Optional provider claim mappings assign roles only when an account is created; access policies are checked at sign-in, and existing roles remain locally managed. See [oidc-sso.md](oidc-sso.md) for provider setup.
 
 ## HTTP routing
 

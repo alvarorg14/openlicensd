@@ -289,39 +289,25 @@ func TestOIDCUserLookupAndLink(t *testing.T) {
 		t.Fatalf("create local user: %v", err)
 	}
 
-	linked, err := st.LinkUserToProvider(ctx, localUser.ID, store.AuthProviderOIDC, externalID)
+	verified := true
+	data := store.UserIdentity{ProviderID: "test", Issuer: "https://idp.example", Subject: externalID, Email: &email, EmailVerified: &verified}
+	linked, err := st.LinkOIDCByEmail(ctx, localUser.ID, data)
 	if err != nil {
 		t.Fatalf("link user: %v", err)
 	}
-	if linked.AuthProvider != store.AuthProviderOIDC {
-		t.Fatalf("auth_provider=%q want oidc", linked.AuthProvider)
+	if linked.ID != localUser.ID || linked.PasswordHash == nil || linked.Role != store.RoleOperator {
+		t.Fatalf("linked account changed: %+v", linked)
 	}
-	if linked.ExternalID == nil || *linked.ExternalID != externalID {
-		t.Fatalf("external_id=%v", linked.ExternalID)
+	identity, err := st.GetIdentityByIssuerAndSubject(ctx, data.Issuer, externalID)
+	if err != nil || identity == nil || identity.UserID != localUser.ID {
+		t.Fatalf("identity=%+v err=%v", identity, err)
 	}
-	if linked.PasswordHash == nil || *linked.PasswordHash == "" {
-		t.Fatalf("expected password hash preserved after link")
-	}
-	if linked.Role != store.RoleOperator {
-		t.Fatalf("role=%q want operator preserved", linked.Role)
-	}
-
-	byExternal, err := st.GetUserByExternalID(ctx, store.AuthProviderOIDC, externalID)
-	if err != nil {
-		t.Fatalf("get by external id: %v", err)
-	}
-	if byExternal == nil || byExternal.ID != localUser.ID {
-		t.Fatalf("expected linked user by external id")
-	}
-
-	updated, err := st.SyncUserProfile(ctx, localUser.ID, email, "Updated Name", nil)
+	updated, err := st.SyncOIDCIdentityProfile(ctx, localUser.ID, identity.ID, nil, &email, &verified, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("sync profile: %v", err)
 	}
-	if updated.Name != "Updated Name" {
-		t.Fatalf("name=%q", updated.Name)
+	if updated.Name != "Local User" || updated.Role != store.RoleOperator {
+		t.Fatalf("account changed: %+v", updated)
 	}
-	if updated.Role != store.RoleOperator {
-		t.Fatalf("role changed after sync profile")
-	}
+
 }

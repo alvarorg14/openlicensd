@@ -290,12 +290,12 @@ func TestIssuerScopedIdentities(t *testing.T) {
 	st := openTestStore(t)
 	suffix := uuid.NewString()
 	subject := "subject-" + suffix
-	first, err := st.CreateUserWithIdentity(ctx, "first-"+suffix+"@example.com", "First", store.RoleViewer, "https://first.example", subject)
+	first, err := createUserWithIdentity(ctx, st, "first-"+suffix+"@example.com", "First", store.RoleViewer, "https://first.example", subject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.DeleteUser(ctx, first.ID) //nolint:errcheck
-	second, err := st.CreateUserWithIdentity(ctx, "second-"+suffix+"@example.com", "Second", store.RoleViewer, "https://second.example", subject)
+	second, err := createUserWithIdentity(ctx, st, "second-"+suffix+"@example.com", "Second", store.RoleViewer, "https://second.example", subject)
 	if err != nil {
 		t.Fatal(err)
 	}

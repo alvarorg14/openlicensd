@@ -17,6 +17,7 @@ import (
 // ErrLegacyOIDCMigration indicates that historical OIDC identities require operator action.
 var ErrLegacyOIDCMigration = errors.New("legacy OIDC identities require migration: configure OPENLICENSD_OIDC_LEGACY_ISSUER with the confirmed historical issuer")
 var ErrIdentityInactive = errors.New("external identity is detached or revoked")
+var ErrAccountLinkNotAllowed = errors.New("account cannot be linked")
 
 const (
 	IdentityActive   = "active"
@@ -87,45 +88,9 @@ func (s *Store) CreateUserIdentity(ctx context.Context, i UserIdentity) (*UserId
 	}
 	return result, nil
 }
-func (s *Store) UpdateIdentityProfile(ctx context.Context, id uuid.UUID, email *string, verified *bool, username, tenantID, objectID *string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE user_identities SET email=$2,email_verified=$3,preferred_username=$4,tenant_id=$5,object_id=$6,updated_at=NOW() WHERE id=$1 AND state='active'`, id, email, verified, username, tenantID, objectID)
-	if err == nil && tag.RowsAffected() == 0 {
-		return ErrIdentityInactive
-	}
-	return err
-}
-func (s *Store) UpdateIdentityLastLogin(ctx context.Context, id uuid.UUID) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE user_identities SET last_login_at=NOW(),updated_at=NOW() WHERE id=$1 AND state='active'`, id)
-	if err == nil && tag.RowsAffected() == 0 {
-		return ErrIdentityInactive
-	}
-	return err
-}
-func (s *Store) CreateUserWithIdentity(ctx context.Context, email, name string, role Role, issuer, subject string) (*User, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err = lockAdminLifecycle(ctx, tx); err != nil {
-		return nil, err
-	}
-	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO users (email,name,role,auth_provider) VALUES ($1,$2,$3,'oidc') RETURNING `+userColumns, strings.ToLower(strings.TrimSpace(email)), name, role))
-	if err != nil {
-		return nil, mapInsertError(err)
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified) VALUES ($1,'default',$2,$3,$4,TRUE)`, u.ID, issuer, subject, email)
-	if err != nil {
-		return nil, mapInsertError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return u, nil
-}
 
 // ProvisionOIDCUser atomically creates an account and its observed identity.
-func (s *Store) ProvisionOIDCUser(ctx context.Context, accountEmail *string, name string, role Role, identity UserIdentity) (*User, error) {
+func (s *Store) ProvisionOIDCUser(ctx context.Context, accountEmail *string, name string, role Role, identity UserIdentity, picture *string) (*User, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -134,7 +99,7 @@ func (s *Store) ProvisionOIDCUser(ctx context.Context, accountEmail *string, nam
 	if err = lockAdminLifecycle(ctx, tx); err != nil {
 		return nil, err
 	}
-	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO users (email,name,role,auth_provider) VALUES ($1,$2,$3,'oidc') RETURNING `+userColumns, accountEmail, name, role))
+	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO users (email,name,role,auth_provider,picture_url) VALUES ($1,$2,$3,'oidc',$4) RETURNING `+userColumns, accountEmail, name, role, picture))
 	if err != nil {
 		return nil, mapInsertError(err)
 	}
@@ -258,14 +223,14 @@ func (s *Store) LinkOIDCByEmail(ctx context.Context, userID uuid.UUID, i UserIde
 		return nil, err
 	}
 	if u.DisabledAt != nil || u.AuthProvider != AuthProviderLocal || u.PasswordHash == nil || i.Email == nil || !strings.EqualFold(u.Email, *i.Email) {
-		return nil, fmt.Errorf("account cannot be linked")
+		return nil, ErrAccountLinkNotAllowed
 	}
 	var exists bool
 	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE user_id=$1)`, userID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if exists {
-		return nil, fmt.Errorf("account cannot be linked")
+		return nil, ErrAccountLinkNotAllowed
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO user_identities (user_id,provider_id,issuer,subject,email,email_verified,preferred_username,tenant_id,object_id) VALUES ($1,COALESCE(NULLIF($9,''),'default'),$2,$3,$4,$5,$6,$7,$8)`, userID, i.Issuer, i.Subject, i.Email, i.EmailVerified, i.PreferredUsername, i.TenantID, i.ObjectID, i.ProviderID)
 	if err != nil {
@@ -284,7 +249,7 @@ func (s *Store) LinkOIDCByEmail(ctx context.Context, userID uuid.UUID, i UserIde
 // SyncOIDCIdentityProfile updates observed claims only while the same active
 // identity still belongs to the enabled user. The lifecycle lock serializes
 // this update with detach, revocation and account deletion.
-func (s *Store) SyncOIDCIdentityProfile(ctx context.Context, userID, identityID uuid.UUID, name string, picture, email *string, verified *bool, username, tenantID, objectID *string) (*User, error) {
+func (s *Store) SyncOIDCIdentityProfile(ctx context.Context, userID, identityID uuid.UUID, picture, email *string, verified *bool, username, tenantID, objectID *string) (*User, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -293,11 +258,11 @@ func (s *Store) SyncOIDCIdentityProfile(ctx context.Context, userID, identityID 
 	if err = lockAdminLifecycle(ctx, tx); err != nil {
 		return nil, err
 	}
-	var enabled bool
-	if err = tx.QueryRow(ctx, `SELECT disabled_at IS NULL FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&enabled); err != nil {
+	user, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1 FOR UPDATE`, userID))
+	if err != nil {
 		return nil, err
 	}
-	if !enabled {
+	if user.DisabledAt != nil {
 		return nil, ErrIdentityInactive
 	}
 	var active bool
@@ -307,9 +272,11 @@ func (s *Store) SyncOIDCIdentityProfile(ctx context.Context, userID, identityID 
 	if !active {
 		return nil, ErrIdentityInactive
 	}
-	user, err := scanUser(tx.QueryRow(ctx, `UPDATE users SET name=$2,picture_url=COALESCE($3,picture_url),updated_at=NOW() WHERE id=$1 RETURNING `+userColumns, userID, name, picture))
-	if err != nil {
-		return nil, err
+	if user.PictureURL == nil && picture != nil {
+		user, err = scanUser(tx.QueryRow(ctx, `UPDATE users SET picture_url=$2,updated_at=NOW() WHERE id=$1 RETURNING `+userColumns, userID, picture))
+		if err != nil {
+			return nil, err
+		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE user_identities SET email=$2,email_verified=$3,preferred_username=$4,tenant_id=$5,object_id=$6,last_login_at=NOW(),updated_at=NOW() WHERE id=$1`, identityID, email, verified, username, tenantID, objectID)
 	if err != nil {
@@ -319,4 +286,32 @@ func (s *Store) SyncOIDCIdentityProfile(ctx context.Context, userID, identityID 
 		return nil, err
 	}
 	return user, nil
+}
+
+// IdentityMethod is the minimum data needed to summarize an active identity.
+type IdentityMethod struct {
+	UserID     uuid.UUID
+	ProviderID string
+	Issuer     string
+}
+
+// ListIdentityMethods fetches active methods for a bounded page in one query.
+func (s *Store) ListIdentityMethods(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID][]IdentityMethod, error) {
+	result := make(map[uuid.UUID][]IdentityMethod, len(userIDs))
+	if len(userIDs) == 0 {
+		return result, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT user_id, provider_id, issuer FROM user_identities WHERE user_id=ANY($1::uuid[]) AND state='active' ORDER BY user_id, issuer, provider_id`, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var method IdentityMethod
+		if err := rows.Scan(&method.UserID, &method.ProviderID, &method.Issuer); err != nil {
+			return nil, err
+		}
+		result[method.UserID] = append(result[method.UserID], method)
+	}
+	return result, rows.Err()
 }

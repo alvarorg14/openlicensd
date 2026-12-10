@@ -141,7 +141,15 @@
       :items="detailsItems"
     >
       <template #top>
+        <UButton size="xs" color="neutral" variant="outline" @click="openProvision">Provision identity</UButton>
         <UButton size="xs" color="error" variant="outline" @click="showRevokeSessions = true">Revoke all sessions</UButton>
+        <div v-if="detailsUser && relatedAccounts[detailsUser.id]?.length" class="space-y-1 text-sm">
+          <p class="font-medium">Potential related accounts</p>
+          <p class="text-muted">A provider-supplied or account email matches. This does not establish that the accounts belong to the same person.</p>
+          <p v-for="account in relatedAccounts[detailsUser.id]" :key="account.id">{{ account.name }} ({{ account.id }})</p>
+        </div>
+        <UAlert v-if="detailsUser && relatedAccountErrors[detailsUser.id]" color="error" variant="subtle" title="Could not check potential related accounts." />
+        <UAlert v-if="detailsUser && identityLoadErrors[detailsUser.id]" color="error" variant="subtle" title="Could not load identity details." />
         <div v-for="identity in userIdentities[detailsUser?.id ?? ''] ?? []" :key="identity.id" class="space-y-1 text-xs text-muted break-all border-b border-default pb-3">
           <div class="flex items-center justify-between gap-2">
             <span class="font-medium text-highlighted">{{ identity.provider_name }} ({{ identity.provider_type }}) · {{ identity.state }}</span>
@@ -154,6 +162,8 @@
           </div>
           <div>Issuer: {{ identity.issuer }}</div>
           <div>Subject: {{ identity.subject }}</div>
+          <div>Provider email: {{ identity.email || 'Not provided' }} <span v-if="identity.email">({{ identity.email_verified === true ? 'verified' : identity.email_verified === false ? 'unverified' : 'verification not provided' }})</span></div>
+          <div v-if="identity.preferred_username">Preferred username: {{ identity.preferred_username }}</div>
           <div v-if="identity.tenant_id">Tenant: {{ identity.tenant_id }}</div>
           <div v-if="identity.object_id">Object ID: {{ identity.object_id }}</div>
           <div>Linked: {{ formatDate(identity.created_at) }}</div>
@@ -161,6 +171,23 @@
         </div>
       </template>
     </DetailsModal>
+
+    <UModal v-model:open="showProvision" title="Provision external identity">
+      <template #body>
+        <form class="space-y-4" @submit.prevent="confirmProvision">
+          <p class="text-sm text-muted">Verify the exact OIDC subject with the provider. Email, username, and Microsoft Entra Object ID are not the OIDC subject. This will link it to {{ provisionTarget?.name }}.</p>
+          <UAlert v-if="provisionError" color="error" variant="subtle" :title="provisionError" />
+          <UFormField label="Provider" required>
+            <USelect v-model="provisionProvider" :items="providerOptions" placeholder="Select provider" class="w-full" />
+          </UFormField>
+          <UFormField label="Exact OIDC subject (sub)" required>
+            <UInput v-model="provisionSubject" class="w-full" autocomplete="off" />
+          </UFormField>
+          <UCheckbox v-model="provisionConfirmed" label="I verified this subject belongs to the intended account" />
+          <UButton type="submit" :disabled="!provisionProvider || !provisionSubject || !provisionConfirmed" :loading="transitioning">Provision identity</UButton>
+        </form>
+      </template>
+    </UModal>
 
     <ConfirmModal
       v-model:open="showUnlinkConfirm"
@@ -210,7 +237,7 @@ definePageMeta({
 })
 
 const { listUsers, listUserIdentities, unlinkUserIdentity, deleteUser, disableUser, enableUser } = useApi()
-const { user: currentUser } = useAuth()
+const { user: currentUser, providers, fetchProviders } = useAuth()
 const { success: toastSuccess } = useAppToast()
 
 const {
@@ -231,6 +258,8 @@ const {
 })
 
 const userIdentities = ref<Record<string, UserIdentity[]>>({})
+const relatedAccounts = ref<Record<string, { id: string; name: string }[]>>({})
+const relatedAccountErrors = ref<Record<string, boolean>>({})
 const identityLoadErrors = ref<Record<string, boolean>>({})
 const showUnlinkConfirm = ref(false)
 const unlinkTarget = ref<UserIdentity | null>(null)
@@ -247,6 +276,13 @@ const transitionTarget = ref<{ id: string; subject: string } | null>(null)
 const transitionAction = ref<'revoke' | 'restore' | 'release'>('revoke')
 const transitioning = ref(false)
 const showReauthentication = ref(false)
+const showProvision = ref(false)
+const provisionTarget = ref<User | null>(null)
+const provisionProvider = ref('')
+const provisionSubject = ref('')
+const provisionConfirmed = ref(false)
+const provisionError = ref('')
+const providerOptions = computed(() => (providers.value?.oidc_providers ?? []).map(provider => ({ label: provider.name, value: provider.id })))
 const { verified } = useReauthentication()
 let pendingAdminAction: (() => Promise<void>) | null = null
 const transitionDescription = computed(() => transitionAction.value === 'release'
@@ -269,9 +305,35 @@ const requireAdminReauthentication = async (action: () => Promise<void>) => {
     if (await verified('identity.admin')) { await action(); return }
     pendingAdminAction = action
     showReauthentication.value = true
-  } catch (err) { reservationError.value = getApiErrorMessage(err, 'Could not check authentication.') }
+  } catch (err) {
+    const message = getApiErrorMessage(err, 'Could not check authentication.')
+    if (showProvision.value) provisionError.value = message
+    else reservationError.value = message
+  }
 }
 const continueAfterReauthentication = async () => { const action = pendingAdminAction; pendingAdminAction = null; if (action) await action() }
+const openProvision = async () => {
+  provisionTarget.value = detailsUser.value
+  provisionProvider.value = ''
+  provisionSubject.value = ''
+  provisionConfirmed.value = false
+  provisionError.value = ''
+  showProvision.value = true
+  await fetchProviders()
+}
+const confirmProvision = async () => requireAdminReauthentication(performProvision)
+const performProvision = async () => {
+  if (!provisionTarget.value || !provisionConfirmed.value) return
+  transitioning.value = true
+  try {
+    await $fetch(`/api/v1/users/${provisionTarget.value.id}/identities`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-Token': getCsrfToken() ?? '' }, body: { provider: provisionProvider.value, subject: provisionSubject.value, confirm: true } })
+    userIdentities.value[provisionTarget.value.id] = (await listUserIdentities(provisionTarget.value.id)).identities
+    showProvision.value = false
+    await refresh()
+    toastSuccess('Identity provisioned')
+  } catch (err) { provisionError.value = getApiErrorMessage(err, 'Could not provision identity.') }
+  finally { transitioning.value = false }
+}
 const openTransition = (identity: { id: string; subject: string }, action: 'revoke' | 'restore' | 'release') => {
   transitionTarget.value = identity
   transitionAction.value = action
@@ -287,6 +349,7 @@ const performTransition = async () => {
     showTransition.value = false
     await loadReservations()
     if (detailsUser.value) userIdentities.value[detailsUser.value.id] = (await listUserIdentities(detailsUser.value.id)).identities
+    await refresh()
     toastSuccess('Identity updated')
   } catch (err) { reservationError.value = getApiErrorMessage(err, 'Could not update identity.') }
   finally { transitioning.value = false }
@@ -303,21 +366,10 @@ const performRevokeSessions = async () => {
   } catch (err) { reservationError.value = getApiErrorMessage(err, 'Could not revoke sessions.') }
   finally { transitioning.value = false }
 }
-let identityRequest = 0
-watch(items, async (users) => {
-  const currentRequest = ++identityRequest
-  const results = await Promise.all(users.map(async (user) => {
-    try { return { id: user.id, identities: (await listUserIdentities(user.id)).identities, failed: false } }
-    catch { return { id: user.id, identities: [], failed: true } }
-  }))
-  if (currentRequest !== identityRequest) return
-  userIdentities.value = Object.fromEntries(results.map(result => [result.id, result.identities]))
-  identityLoadErrors.value = Object.fromEntries(results.map(result => [result.id, result.failed]))
-}, { immediate: true })
 const authenticationMethods = (user: User) => {
-  if (identityLoadErrors.value[user.id]) return 'Unavailable'
-  const methods = [...(user.has_password ? ['Local'] : []), ...(userIdentities.value[user.id] ?? []).filter(identity => identity.state === 'active').map(identity => identity.provider_name)]
-  return methods.length ? methods.join(', ') : '—'
+  const current = items.value.find(item => item.id === user.id) ?? user
+  const methods = current.authentication_methods ?? (current.has_password ? [{ type: 'local', provider_name: 'Local', available: true }] : [])
+  return methods.length ? methods.map(method => `${method.provider_name}${method.available ? '' : ' (unavailable)'}`).join(', ') : 'No currently available method'
 }
 const openUnlink = (identity: UserIdentity) => { unlinkTarget.value = identity; unlinkError.value = ''; showUnlinkConfirm.value = true }
 const confirmUnlink = async () => requireAdminReauthentication(performUnlink)
@@ -329,6 +381,7 @@ const performUnlink = async () => {
     userIdentities.value[detailsUser.value.id] = (await listUserIdentities(detailsUser.value.id)).identities
     showUnlinkConfirm.value = false
     await loadReservations()
+    await refresh()
   } catch (err) { unlinkError.value = getApiErrorMessage(err, 'Could not remove identity.') }
   finally { unlinking.value = false }
 }
@@ -397,9 +450,22 @@ const openEdit = (user: User) => {
   showForm.value = true
 }
 
-const openDetails = (user: User) => {
+const openDetails = async (user: User) => {
   detailsUser.value = user
   showDetails.value = true
+  try {
+    userIdentities.value[user.id] = (await listUserIdentities(user.id)).identities
+    identityLoadErrors.value[user.id] = false
+  } catch {
+    identityLoadErrors.value[user.id] = true
+  }
+  try {
+    const result = await $fetch<{ accounts: { id: string; name: string }[] }>(`/api/v1/users/${user.id}/related-accounts`, { credentials: 'include' })
+    relatedAccounts.value[user.id] = result.accounts
+    relatedAccountErrors.value[user.id] = false
+  } catch {
+    relatedAccountErrors.value[user.id] = true
+  }
 }
 
 const openDelete = (user: User) => {

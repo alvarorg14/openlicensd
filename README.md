@@ -275,7 +275,7 @@ See [docs/harbor-registry-credentials.md](docs/harbor-registry-credentials.md) f
 
 Configure multiple simultaneous OIDC providers using `OPENLICENSD_OIDC_PROVIDERS`; see the [OIDC SSO guide](docs/oidc-sso.md#multiple-providers) for provider-specific settings and Helm examples.
 
-Account security operations require fresh authentication. Unlinked identities remain reserved, and administrators can revoke, restore, or explicitly release them. Existing unattributed OIDC sessions are revoked on upgrade; see the [upgrade guide](docs/upgrade.md#identity-lifecycle-and-session-security) before deploying.
+Administrators can inspect provider metadata and informational related-account matches; matching email alone does not establish common ownership. Account security operations require fresh authentication. Unlinked identities remain reserved, and administrators can revoke, restore, or explicitly release them. Existing unattributed OIDC sessions are revoked on upgrade; see the [upgrade guide](docs/upgrade.md#identity-lifecycle-and-session-security) before deploying.
 
 Optional provider-scoped role mappings assign a role from trusted `roles` or `groups` ID-token claims when an account is created. An optional claim allowlist can restrict each subsequent sign-in. See [role mapping and access policy](docs/oidc-sso.md#role-mapping-and-access-policy).
 

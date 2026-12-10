@@ -171,6 +171,12 @@ func TestOpenAPIContract(t *testing.T) {
 
 	requireStatus(t, suite.check("getCurrentUser", http.MethodGet, "/api/v1/auth/me", nil, suite.cookies, ""), http.StatusOK)
 	requireStatus(t, suite.check("listOwnIdentities", http.MethodGet, "/api/v1/auth/identities", nil, suite.cookies, ""), http.StatusOK)
+	requireStatus(t, suite.check("listRelatedAccounts", http.MethodGet, "/api/v1/users/00000000-0000-0000-0000-000000000000/related-accounts", nil, nil, ""), http.StatusUnauthorized)
+	currentAdmin, err := env.Store.GetUserByEmail(context.Background(), env.Email)
+	if err != nil || currentAdmin == nil {
+		t.Fatalf("admin lookup: %v", err)
+	}
+	requireStatus(t, suite.check("listRelatedAccounts", http.MethodGet, "/api/v1/users/"+currentAdmin.ID.String()+"/related-accounts", nil, suite.cookies, ""), http.StatusOK)
 	requireStatus(t, suite.check("getReauthenticationStatus", http.MethodGet, "/api/v1/auth/reauthenticate?scope=identity.link", nil, suite.cookies, ""), http.StatusOK)
 	requireStatus(t, suite.check("reauthenticateLocal", http.MethodPost, "/api/v1/auth/reauthenticate", map[string]string{"scope": "identity.link", "password": env.Password}, suite.cookies, ""), http.StatusNoContent)
 	requireStatus(t, suite.check("reauthenticateOIDC", http.MethodPost, "/api/v1/auth/reauthenticate/unknown", map[string]string{"scope": "identity.link"}, nil, ""), http.StatusUnauthorized)
