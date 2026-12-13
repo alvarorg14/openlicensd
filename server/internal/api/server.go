@@ -205,6 +205,7 @@ func (s *Server) Router(staticHandler http.Handler) http.Handler {
 				r.Post("/identities/{identity_id}/{action}", s.handleAdminIdentityTransition)
 				r.Get("/users/{id}", s.handleGetUser)
 				r.Get("/users/{id}/identities", s.handleUserIdentities)
+				r.Get("/users/{id}/related-accounts", s.handleRelatedAccounts)
 				r.Post("/users/{id}/identities", s.handleAdminProvisionIdentity)
 				r.Post("/users/{id}/sessions/revoke", s.handleAdminRevokeUserSessions)
 				r.Delete("/users/{id}/identities/{identity_id}", s.handleAdminUnlinkIdentity)

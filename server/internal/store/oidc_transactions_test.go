@@ -85,3 +85,38 @@ func TestOIDCTransactionBindingExpiryAndConsumption(t *testing.T) {
 		t.Fatalf("confirmation not consumed: %+v %v", got, err)
 	}
 }
+
+func TestOIDCCleanupBoundedAndConcurrent(t *testing.T) {
+	ctx := context.Background()
+	st, conn := isolatedRecoveryStore(t)
+	_, err := conn.Exec(ctx, `INSERT INTO oidc_auth_transactions(state_hash,binding_hash,provider_id,issuer,client_id,redirect_url,payload,expires_at,purpose) SELECT 'expired-'||n,'binding','provider','issuer','client','redirect',decode('00','hex'),NOW()-interval '1 minute','login' FROM generate_series(1,1500) n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.CreateOIDCTransaction(ctx, "live", store.OIDCTransaction{BindingHash: "binding", ProviderID: "provider", Issuer: "issuer", ClientID: "client", RedirectURL: "redirect", Payload: []byte("x"), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		count int64
+		err   error
+	}
+	results := make(chan outcome, 2)
+	for range 2 {
+		go func() { count, err := st.DeleteExpiredOIDCTransactions(ctx); results <- outcome{count, err} }()
+	}
+	var total int64
+	for range 2 {
+		result := <-results
+		if result.err != nil || result.count > store.OIDCTransactionCleanupBatchSize {
+			t.Fatalf("cleanup=%+v", result)
+		}
+		total += result.count
+	}
+	if total != 1500 {
+		t.Fatalf("deleted=%d want 1500", total)
+	}
+	live, err := st.ConsumeOIDCTransaction(ctx, "live", "binding", "provider", "issuer", "client", "redirect")
+	if err != nil || live == nil {
+		t.Fatalf("live=%+v err=%v", live, err)
+	}
+}

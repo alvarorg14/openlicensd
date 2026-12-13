@@ -77,7 +77,14 @@ func main() {
 				return
 			case <-ticker.C:
 				cleanupCtx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
-				_, err := st.DeleteExpiredOIDCTransactions(cleanupCtx)
+				var err error
+				for {
+					var count int64
+					count, err = st.DeleteExpiredOIDCTransactions(cleanupCtx)
+					if err != nil || count < store.OIDCTransactionCleanupBatchSize {
+						break
+					}
+				}
 				cancel()
 				if err != nil && bgCtx.Err() == nil {
 					logger.Warn("OIDC transaction cleanup failed", slog.Any("err", err))

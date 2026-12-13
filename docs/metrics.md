@@ -51,8 +51,8 @@ Unmatched routes (static SPA assets, 404s) are labeled `route="other"`.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `openlicensd_oidc_flows_started_total` | Counter | `provider`, `purpose` | Browser flows started; purpose is `login` or `link` |
-| `openlicensd_oidc_callbacks_total` | Counter | `provider`, `outcome` | Callback outcome: `login` issued a session, `link` reached same-origin confirmation, or `failure` |
+| `openlicensd_oidc_flows_started_total` | Counter | `provider`, `purpose` | Browser flows started; purpose is `login`, `link`, or `reauth` |
+| `openlicensd_oidc_callbacks_total` | Counter | `provider`, `outcome` | Callback outcome: `login` issued a session, `link` reached same-origin confirmation, `reauth` verified fresh authentication, or `failure` |
 | `openlicensd_oidc_callback_duration_seconds` | Histogram | `provider` | Server processing time for callbacks, including token exchange |
 
 Provider labels are configured provider IDs, never request-supplied unknown IDs. A `link` callback is not a completed identity link; the subsequent confirmation can still fail. These metrics do not label users, claims, sessions, or token values. Successful identity changes are recorded in the audit log.

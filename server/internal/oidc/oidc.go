@@ -15,6 +15,7 @@ import (
 
 // ErrEmailUnverified is returned when the ID token email_verified claim is missing or false.
 var ErrEmailUnverified = errors.New("email_verified claim must be true")
+var ErrTokenValidation = errors.New("id token validation failed")
 
 type Config struct {
 	IssuerURL    string
@@ -106,33 +107,33 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*C
 
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
-		return nil, fmt.Errorf("id_token missing from token response")
+		return nil, fmt.Errorf("%w: id_token missing", ErrTokenValidation)
 	}
 
 	idToken, err := c.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
-		return nil, fmt.Errorf("verify id token: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrTokenValidation, err)
 	}
 
 	if idToken.Nonce != nonce {
-		return nil, fmt.Errorf("invalid id token nonce")
+		return nil, fmt.Errorf("%w: invalid nonce", ErrTokenValidation)
 	}
 
 	var claims idTokenClaims
 	if err := idToken.Claims(&claims); err != nil {
-		return nil, fmt.Errorf("parse id token claims: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrTokenValidation, err)
 	}
 	var authorizationClaims map[string]json.RawMessage
 	if err := idToken.Claims(&authorizationClaims); err != nil {
-		return nil, fmt.Errorf("parse id token authorization claims: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrTokenValidation, err)
 	}
 
 	if (len(idToken.Audience) > 1 && claims.AuthorizedParty != c.oauth2.ClientID) || (claims.AuthorizedParty != "" && claims.AuthorizedParty != c.oauth2.ClientID) {
-		return nil, fmt.Errorf("invalid authorized party")
+		return nil, fmt.Errorf("%w: invalid authorized party", ErrTokenValidation)
 	}
 	verified, err := parseEmailVerified(claims.EmailVerified)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrTokenValidation, err)
 	}
 
 	email := strings.ToLower(strings.TrimSpace(claims.Email))

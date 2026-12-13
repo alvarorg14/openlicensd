@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/alvarorg14/openlicensd/server/internal/auth"
 	"github.com/alvarorg14/openlicensd/server/internal/logging"
@@ -15,19 +16,28 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
+type authenticationMethodResponse struct {
+	Type         string  `json:"type"`
+	ProviderID   *string `json:"provider_id"`
+	ProviderName string  `json:"provider_name"`
+	Available    bool    `json:"available"`
+}
+
 type userResponse struct {
-	ID           uuid.UUID `json:"id"`
-	Email        *string   `json:"email"`
-	Name         string    `json:"name"`
-	Role         string    `json:"role"`
-	AuthProvider string    `json:"auth_provider"`
-	HasPassword  bool      `json:"has_password"`
-	DisabledAt   *string   `json:"disabled_at,omitempty"`
-	LastLoginAt  *string   `json:"last_login_at,omitempty"`
-	CreatedAt    string    `json:"created_at"`
-	UpdatedAt    string    `json:"updated_at"`
+	ID                    uuid.UUID                      `json:"id"`
+	Email                 *string                        `json:"email"`
+	Name                  string                         `json:"name"`
+	Role                  string                         `json:"role"`
+	AuthProvider          string                         `json:"auth_provider"`
+	HasPassword           bool                           `json:"has_password"`
+	DisabledAt            *string                        `json:"disabled_at,omitempty"`
+	LastLoginAt           *string                        `json:"last_login_at,omitempty"`
+	CreatedAt             string                         `json:"created_at"`
+	UpdatedAt             string                         `json:"updated_at"`
+	AuthenticationMethods []authenticationMethodResponse `json:"authentication_methods,omitempty"`
 }
 
 type createUserRequest struct {
@@ -53,15 +63,22 @@ type changePasswordRequest struct {
 }
 
 type sessionMeResponse struct {
-	ID            uuid.UUID       `json:"id"`
-	Email         *string         `json:"email"`
-	Name          string          `json:"name"`
-	Role          store.Role      `json:"role"`
-	AuthProvider  string          `json:"auth_provider"`
-	AuthMethod    auth.AuthMethod `json:"auth_method"`
-	HasPassword   bool            `json:"has_password"`
-	PictureURL    *string         `json:"picture_url"`
-	ServerVersion string          `json:"server_version"`
+	ID                    uuid.UUID                     `json:"id"`
+	Email                 *string                       `json:"email"`
+	Name                  string                        `json:"name"`
+	Role                  store.Role                    `json:"role"`
+	AuthProvider          string                        `json:"auth_provider"`
+	AuthMethod            auth.AuthMethod               `json:"auth_method"`
+	HasPassword           bool                          `json:"has_password"`
+	PictureURL            *string                       `json:"picture_url"`
+	ServerVersion         string                        `json:"server_version"`
+	SessionAuthentication sessionAuthenticationResponse `json:"session_authentication"`
+}
+
+type sessionAuthenticationResponse struct {
+	Type       string     `json:"type"`
+	ProviderID *string    `json:"provider_id"`
+	IdentityID *uuid.UUID `json:"identity_id"`
 }
 
 type apiTokenMeResponse struct {
@@ -148,12 +165,44 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ids := make([]uuid.UUID, 0, len(users))
+	for _, u := range users {
+		ids = append(ids, u.ID)
+	}
+	methods, err := s.store.ListIdentityMethods(r.Context(), ids)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to list authentication methods")
+		return
+	}
 	resp := make([]userResponse, 0, len(users))
 	for _, u := range users {
-		resp = append(resp, userToResponse(&u))
+		row := userToResponse(&u)
+		row.AuthenticationMethods = s.authenticationMethods(&u, methods[u.ID])
+		resp = append(resp, row)
 	}
 
 	writeJSON(w, http.StatusOK, newPageResponse(resp, params.Page, params.PageSize, total))
+}
+
+func (s *Server) authenticationMethods(user *store.User, identities []store.IdentityMethod) []authenticationMethodResponse {
+	methods := make([]authenticationMethodResponse, 0, len(identities)+1)
+	if user.PasswordHash != nil {
+		_, hashErr := bcrypt.Cost([]byte(*user.PasswordHash))
+		unlocked := user.LockedUntil == nil || !user.LockedUntil.After(time.Now())
+		methods = append(methods, authenticationMethodResponse{Type: "local", ProviderName: "Local", Available: s.cfg.LocalLoginEnabled && user.DisabledAt == nil && unlocked && validAccountEmail(user.Email) && hashErr == nil})
+	}
+	for _, identity := range identities {
+		id, name, available := identity.ProviderID, identity.ProviderID, false
+		for _, providerID := range s.oidcOrder {
+			provider := s.oidcProviders[providerID]
+			if provider.config.IssuerURL == identity.Issuer {
+				id, name, available = providerID, provider.config.ProviderName, user.DisabledAt == nil
+				break
+			}
+		}
+		methods = append(methods, authenticationMethodResponse{Type: "oidc", ProviderID: &id, ProviderName: name, Available: available})
+	}
+	return methods
 }
 
 func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
@@ -448,15 +497,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, sessionMeResponse{
-		ID:            principal.UserID,
-		Email:         nullableEmail(principal.Email),
-		Name:          principal.Name,
-		Role:          principal.Role,
-		AuthProvider:  principal.AuthProvider,
-		AuthMethod:    auth.AuthMethodSession,
-		HasPassword:   principal.HasPassword,
-		PictureURL:    principal.PictureURL,
-		ServerVersion: version.Version,
+		ID:                    principal.UserID,
+		Email:                 nullableEmail(principal.Email),
+		Name:                  principal.Name,
+		Role:                  principal.Role,
+		AuthProvider:          principal.AuthProvider,
+		AuthMethod:            auth.AuthMethodSession,
+		HasPassword:           principal.HasPassword,
+		PictureURL:            principal.PictureURL,
+		ServerVersion:         version.Version,
+		SessionAuthentication: sessionAuthenticationResponse{Type: principal.AuthProvider, ProviderID: principal.OIDCProviderID, IdentityID: principal.UserIdentityID},
 	})
 }
 

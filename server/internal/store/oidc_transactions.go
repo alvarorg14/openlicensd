@@ -53,7 +53,10 @@ func (s *Store) consumeOIDCTransaction(ctx context.Context, hash, bindingHash, p
 	}
 	return &t, nil
 }
+
+const OIDCTransactionCleanupBatchSize = 1000
+
 func (s *Store) DeleteExpiredOIDCTransactions(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM oidc_auth_transactions WHERE expires_at<=NOW()`)
+	tag, err := s.pool.Exec(ctx, `WITH expired AS (SELECT state_hash FROM oidc_auth_transactions WHERE expires_at<=NOW() ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) DELETE FROM oidc_auth_transactions t USING expired WHERE t.state_hash=expired.state_hash`, OIDCTransactionCleanupBatchSize)
 	return tag.RowsAffected(), err
 }

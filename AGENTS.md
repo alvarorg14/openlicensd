@@ -101,7 +101,7 @@ Do not commit version bumps to `main` after each publish.
 ## Data Flow
 
 ```
-1. Admin logs in via UI or API → receives session cookie (httpOnly) + CSRF cookie; OIDC logins sync `picture_url` from the ID token `picture` claim when present. Automation uses scoped API tokens via `Authorization: Bearer` (no CSRF)
+1. Admin logs in via UI or API → receives session cookie (httpOnly) + CSRF cookie; OIDC provisioning initializes the account display profile; subsequent logins preserve the account name and existing picture, filling an empty picture once from the ID token. Automation uses scoped API tokens via `Authorization: Bearer` (no CSRF)
 2. Admin creates products and policies → defines expiration rules per product
 3. Admin creates license (product + policy required) → server generates key, derives expiry from policy, stores SHA-256 hash, returns raw key once
 4. Client validates key → POST /api/v1/validate (optional product code) → hash lookup → validation result

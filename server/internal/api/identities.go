@@ -27,18 +27,22 @@ func (s *Server) authAvailability() store.AuthAvailability {
 }
 
 type identityResponse struct {
-	ID           uuid.UUID `json:"id"`
-	ProviderID   string    `json:"provider_id"`
-	ProviderName string    `json:"provider_name"`
-	ProviderType string    `json:"provider_type"`
-	Issuer       string    `json:"issuer"`
-	Subject      string    `json:"subject"`
-	State        string    `json:"state"`
-	TenantID     *string   `json:"tenant_id"`
-	ObjectID     *string   `json:"object_id"`
-	CreatedAt    string    `json:"created_at"`
-	LastLoginAt  *string   `json:"last_login_at"`
-	Available    bool      `json:"available"`
+	ID                       uuid.UUID `json:"id"`
+	ProviderID               string    `json:"provider_id"`
+	ProviderName             string    `json:"provider_name"`
+	ProviderType             string    `json:"provider_type"`
+	Issuer                   string    `json:"issuer"`
+	Subject                  string    `json:"subject"`
+	State                    string    `json:"state"`
+	TenantID                 *string   `json:"tenant_id"`
+	ObjectID                 *string   `json:"object_id"`
+	Email                    *string   `json:"email"`
+	EmailVerified            *bool     `json:"email_verified"`
+	PreferredUsername        *string   `json:"preferred_username"`
+	ConfiguredEmailAuthority *string   `json:"configured_email_authority"`
+	CreatedAt                string    `json:"created_at"`
+	LastLoginAt              *string   `json:"last_login_at"`
+	Available                bool      `json:"available"`
 }
 
 func (s *Server) identitiesForUser(r *http.Request, id uuid.UUID) ([]identityResponse, error) {
@@ -48,13 +52,14 @@ func (s *Server) identitiesForUser(r *http.Request, id uuid.UUID) ([]identityRes
 	}
 	result := make([]identityResponse, 0, len(identities))
 	for _, identity := range identities {
-		row := identityResponse{ID: identity.ID, ProviderID: identity.ProviderID, ProviderName: identity.ProviderID, ProviderType: "generic", Issuer: identity.Issuer, Subject: identity.Subject, State: identity.State, TenantID: identity.TenantID, ObjectID: identity.ObjectID, CreatedAt: formatRFC3339(identity.CreatedAt), LastLoginAt: formatRFC3339Ptr(identity.LastLoginAt)}
+		row := identityResponse{ID: identity.ID, ProviderID: identity.ProviderID, ProviderName: identity.ProviderID, ProviderType: "generic", Issuer: identity.Issuer, Subject: identity.Subject, State: identity.State, TenantID: identity.TenantID, ObjectID: identity.ObjectID, Email: identity.Email, EmailVerified: identity.EmailVerified, PreferredUsername: identity.PreferredUsername, CreatedAt: formatRFC3339(identity.CreatedAt), LastLoginAt: formatRFC3339Ptr(identity.LastLoginAt)}
 		for _, providerID := range s.oidcOrder {
 			p := s.oidcProviders[providerID]
 			if p.config.IssuerURL == identity.Issuer {
 				row.ProviderID = providerID
 				row.ProviderName = p.config.ProviderName
 				row.ProviderType = p.config.ProviderType
+				row.ConfiguredEmailAuthority = &p.config.EmailAuthority
 				row.Available = identity.State == store.IdentityActive
 				break
 			}
@@ -97,6 +102,30 @@ func (s *Server) handleUserIdentities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"identities": result})
+}
+
+func (s *Server) handleRelatedAccounts(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	user, err := s.store.GetUserByID(r.Context(), id)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to load user")
+		return
+	}
+	if user == nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	accounts, err := s.store.ListRelatedAccounts(r.Context(), id)
+	if err != nil {
+		writeInternalError(w, r, err, "failed to find related accounts")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
 }
 func (s *Server) handleStartIdentityLink(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.PrincipalFromContext(r.Context())

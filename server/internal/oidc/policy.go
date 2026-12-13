@@ -1,11 +1,18 @@
 package oidc
 
 import (
+	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
 
 	"github.com/google/uuid"
+)
+
+var (
+	ErrInvalidTenant   = errors.New("invalid tenant")
+	ErrInvalidObjectID = errors.New("invalid object id")
+	ErrEmailMissing    = errors.New("email missing")
 )
 
 // Policy applies provider-specific identity rules after cryptographic validation.
@@ -24,14 +31,17 @@ func (p Policy) Validate(c *Claims) error {
 	if p.Type == "entra" {
 		tid, err := uuid.Parse(c.TenantID)
 		if err != nil || tid == uuid.Nil || tid.String() != p.TenantID {
-			return fmt.Errorf("invalid tenant")
+			return ErrInvalidTenant
 		}
 		oid, err := uuid.Parse(c.ObjectID)
 		if err != nil || oid == uuid.Nil {
-			return fmt.Errorf("invalid object id")
+			return ErrInvalidObjectID
 		}
 	}
 	if p.IdentityPolicy != "trusted_issuer" {
+		if c.Email == "" {
+			return ErrEmailMissing
+		}
 		if c.EmailVerified == nil || !*c.EmailVerified {
 			return ErrEmailUnverified
 		}

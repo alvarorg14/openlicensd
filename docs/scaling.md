@@ -1,6 +1,6 @@
 # HA, scaling, and multi-replica caveats
 
-OpenLicensd is designed to run behind a load balancer with multiple replicas. The server binary is otherwise stateless: durable application data lives in PostgreSQL, and the only multi-replica caveat operators must configure is the rate limit backend.
+OpenLicensd is designed to run behind a load balancer with multiple replicas. The server binary is otherwise stateless: durable application data lives in PostgreSQL. Operators must coordinate authentication configuration and choose an appropriate shared rate limit backend across replicas.
 
 This runbook covers what is shared across replicas, whether session stickiness is required, how rate limiting behaves, recommended replica counts, and how to size PostgreSQL connections. For Helm install knobs (HPA, PDB, topology spread, NetworkPolicy), see [deployment.md](deployment.md). For rolling upgrades and mixed-version rollouts, see [upgrade.md](upgrade.md).
 
@@ -20,7 +20,7 @@ This runbook covers what is shared across replicas, whether session stickiness i
 |---------|---------|---------|
 | Admin sessions | SHA-256 hash in PostgreSQL `sessions` table; token in `openlicensd_session` cookie | **No** — any replica validates via the shared database |
 | CSRF | Double-submit cookie (`openlicensd_csrf`) + `X-CSRF-Token` header; not stored server-side | **No** |
-| OIDC state / nonce / PKCE | Browser cookies (`openlicensd_oidc_*`, 10-minute TTL); session created in Postgres after callback | **No** — login and callback can hit different pods |
+| OIDC state / nonce / PKCE | Browser-bound encrypted transactions in PostgreSQL (10-minute TTL), with a browser cookie; session created after callback | **No** — login and callback can hit different pods |
 | Login lockout | PostgreSQL `users.failed_login_attempts` / `locked_until` | **No** |
 
 The Helm chart Service and Ingress do not set `sessionAffinity`. Do not add sticky sessions unless you have an unrelated operational reason — the application does not need them.

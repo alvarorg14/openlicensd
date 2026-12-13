@@ -484,7 +484,7 @@ func errorMessage(t *testing.T, rec *httptest.ResponseRecorder) string {
 func TestEmailLessUserRequiresEmailForPassword(t *testing.T) {
 	env := setupTestEnv(t)
 	ctx := context.Background()
-	user, err := env.Store.ProvisionOIDCUser(ctx, nil, "Email-less", store.RoleViewer, store.UserIdentity{Issuer: "https://issuer.example", Subject: uuid.NewString()})
+	user, err := env.Store.ProvisionOIDCUser(ctx, nil, "Email-less", store.RoleViewer, store.UserIdentity{Issuer: "https://issuer.example", Subject: uuid.NewString()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

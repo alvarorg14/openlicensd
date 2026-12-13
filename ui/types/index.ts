@@ -15,6 +15,7 @@ export interface AuthUser {
 export interface MeResponse extends AuthUser {
   auth_method?: 'session' | 'api_token'
   server_version?: string
+  session_authentication?: { type: 'local' | 'oidc'; provider_id: string | null; identity_id: string | null }
 }
 
 export interface User {
@@ -24,6 +25,7 @@ export interface User {
   role: UserRole
   auth_provider: string
   has_password: boolean
+  authentication_methods?: { type: 'local' | 'oidc'; provider_id: string | null; provider_name: string; available: boolean }[]
   disabled_at?: string | null
   last_login_at?: string | null
   created_at: string
@@ -265,6 +267,10 @@ export interface UserIdentity {
   state: 'active' | 'detached' | 'revoked'
   tenant_id: string | null
   object_id: string | null
+  email: string | null
+  email_verified: boolean | null
+  preferred_username: string | null
+  configured_email_authority: string | null
   created_at: string
   last_login_at: string | null
   available: boolean

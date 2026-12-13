@@ -18,6 +18,7 @@
           <span>Local password</span>
           <UBadge color="neutral" variant="subtle">{{ user?.has_password && providers?.local ? 'Enabled' : 'Unavailable' }}</UBadge>
         </div>
+        <p class="text-sm text-muted">Account email: {{ user?.email || 'Not configured' }}</p>
         <div v-for="identity in identities" :key="identity.id" class="border-t border-default pt-4 space-y-2">
           <div class="flex items-center justify-between gap-4">
             <div>
@@ -27,13 +28,17 @@
             <UButton v-if="identity.state === 'active'" color="error" variant="outline" size="sm" :loading="busy === identity.id" @click="unlink(identity)">Unlink</UButton>
           </div>
           <dl class="text-xs text-muted space-y-1 break-all">
+            <div>Provider email: {{ identity.email || 'Not provided' }} <span v-if="identity.email">({{ identity.email_verified === true ? 'verified' : identity.email_verified === false ? 'unverified' : 'verification not provided' }})</span></div>
+            <div v-if="identity.preferred_username">Preferred username: {{ identity.preferred_username }}</div>
+            <div v-if="identity.last_login_at">Last sign-in: {{ identity.last_login_at }}</div>
+          </dl>
+          <details class="text-xs text-muted space-y-1 break-all"><summary>Identity details</summary>
             <div>Issuer: {{ identity.issuer }}</div>
             <div>Subject: {{ identity.subject }}</div>
             <div v-if="identity.tenant_id">Tenant: {{ identity.tenant_id }}</div>
             <div v-if="identity.object_id">Object ID: {{ identity.object_id }}</div>
             <div>Linked: {{ identity.created_at }}</div>
-            <div v-if="identity.last_login_at">Last sign-in: {{ identity.last_login_at }}</div>
-          </dl>
+          </details>
         </div>
         <div v-for="provider in unlinkedProviders" :key="provider.id" class="flex items-center justify-between gap-4 border-t border-default pt-4">
           <span>{{ provider.name }}</span>

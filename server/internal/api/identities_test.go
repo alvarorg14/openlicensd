@@ -193,11 +193,19 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	secondSession := callback("/api/v1/auth/oidc/second/callback", secondState, secondStart.Result().Cookies())
 	me := doJSON(t, handler, http.MethodGet, "/api/v1/auth/me", nil, secondSession.Result().Cookies())
 	var current struct {
-		ID   uuid.UUID  `json:"id"`
-		Role store.Role `json:"role"`
+		ID                    uuid.UUID  `json:"id"`
+		Role                  store.Role `json:"role"`
+		SessionAuthentication struct {
+			Type       string    `json:"type"`
+			ProviderID string    `json:"provider_id"`
+			IdentityID uuid.UUID `json:"identity_id"`
+		} `json:"session_authentication"`
 	}
 	if err = json.Unmarshal(me.Body.Bytes(), &current); err != nil || current.ID != user.ID || current.Role != store.RoleOperator {
 		t.Fatalf("linked login: %s %v", me.Body.String(), err)
+	}
+	if current.SessionAuthentication.Type != "oidc" || current.SessionAuthentication.ProviderID != "second" || current.SessionAuthentication.IdentityID != identity.ID {
+		t.Fatalf("session authentication: %+v", current.SessionAuthentication)
 	}
 	// Cancelling a verified identity must consume the transaction without
 	// creating an association, and it cannot later be confirmed.

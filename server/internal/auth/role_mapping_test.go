@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -31,10 +32,10 @@ func TestInitialOIDCRoleAndAccess(t *testing.T) {
 			if tc.raw != "" {
 				claims.AuthorizationClaims["roles"] = json.RawMessage(tc.raw)
 			}
-			if got := initialOIDCRole(cfg, claims); got != tc.role {
+			if got := initialOIDCRole(context.Background(), cfg, claims); got != tc.role {
 				t.Fatalf("role = %s, want %s", got, tc.role)
 			}
-			if got := OIDCAccessAllowed(cfg, claims); got != tc.access {
+			if got := OIDCAccessAllowed(context.Background(), cfg, claims); got != tc.access {
 				t.Fatalf("access = %v, want %v", got, tc.access)
 			}
 		})
@@ -42,7 +43,7 @@ func TestInitialOIDCRoleAndAccess(t *testing.T) {
 	claims := &oidc.Claims{AuthorizationClaims: map[string]json.RawMessage{"groups": json.RawMessage(`["A"]`), "_claim_names": json.RawMessage(`{"groups":"src1"}`), "_claim_sources": json.RawMessage(`{"src1":{"endpoint":"https://attacker.example"}}`)}}
 	cfg.RoleMappingClaim = "groups"
 	cfg.AccessPolicyClaim = "groups"
-	if initialOIDCRole(cfg, claims) != store.RoleViewer || OIDCAccessAllowed(cfg, claims) {
+	if initialOIDCRole(context.Background(), cfg, claims) != store.RoleViewer || OIDCAccessAllowed(context.Background(), cfg, claims) {
 		t.Fatal("group overage granted authorization")
 	}
 }
