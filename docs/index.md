@@ -30,7 +30,7 @@ features:
   - title: Harbor integration
     details: Optional short-lived registry credentials for licensed container image distribution.
   - title: OIDC SSO
-    details: Optional single sign-on for admin login via any standards-compliant identity provider.
+    details: Optional single sign-on with OIDC providers that meet the documented claim requirements.
   - title: Kubernetes-ready
     details: Helm chart with Ingress, health probes, HPA, PDB, NetworkPolicy, and ServiceMonitor support.
 ---

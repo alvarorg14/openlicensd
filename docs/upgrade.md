@@ -27,6 +27,8 @@ When `v1.0.0` is published, the `0.x` release line is end-of-life — plan to up
 
 ## Historical OIDC identity upgrade (migration 016)
 
+For scenario selection, provider transitions, and recovery, see the dedicated [OIDC migration guide](oidc/migration.md).
+
 When upgrading from a version that stored OIDC subjects in `users.external_id`, old and new authentication writers **must not run concurrently**. Migration 016 takes a one-time snapshot; old replicas can still write legacy identities after that snapshot. An additive schema and a rolling deployment do not make those writes safe. There is no zero-downtime historical migration guarantee.
 
 1. Record the source version, image or binary, authentication configuration, user UUIDs, roles and associated resources. Take and verify a PostgreSQL backup as described in [backup and restore](backup-restore.md). Verify local administrator login and recovery credentials where available.
