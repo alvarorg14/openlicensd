@@ -1,4 +1,4 @@
-.PHONY: help dev dev-db dev-db-reset dev-server dev-ui docs-dev docs-build stack-up stack-down stack-logs ui server test test-sdk test-ui lint lint-server lint-ui lint-sdk vuln hash-password build release
+.PHONY: help dev dev-db dev-db-reset dev-server dev-ui docs-dev docs-build stack-up stack-down stack-logs ui server test test-sdk test-ui lint lint-server lint-ui lint-sdk typecheck-ui vuln hash-password build release
 
 .DEFAULT_GOAL := help
 
@@ -84,6 +84,9 @@ lint-server: $(GOLANGCI_LINT) ## Run go vet and golangci-lint
 
 lint-ui: ## Run ESLint
 	cd ui && npm run lint
+
+typecheck-ui: ## Type-check the Nuxt UI (requires npm ci in ui/typecheck)
+	cd ui && npm run typecheck
 
 lint-sdk: $(GOLANGCI_LINT) ## Run go vet and golangci-lint on the Go SDK
 	cd sdk/go && go vet ./...

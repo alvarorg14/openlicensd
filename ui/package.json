@@ -11,6 +11,7 @@
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "lint": "eslint .",
+    "typecheck": "node scripts/typecheck.mjs",
     "test:e2e": "playwright test",
     "test:e2e:install": "playwright install chromium"
   },
@@ -24,6 +25,7 @@
   "devDependencies": {
     "@nuxt/eslint": "^1.2.0",
     "@playwright/test": "^1.55.0",
+    "@types/node": "^24.19.5",
     "typescript": "^7.0.0"
   },
   "overrides": {

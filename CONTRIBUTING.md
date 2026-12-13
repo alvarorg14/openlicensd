@@ -46,9 +46,15 @@ make test-ui
 # Lint (go vet + golangci-lint + ESLint)
 make lint
 
+# Type-check the Nuxt UI (install the isolated checker once or after updates)
+cd ui && npm ci && npm ci --prefix typecheck && cd ..
+make typecheck-ui
+
 # Generate admin password hash
 make hash-password PASSWORD=yourpassword
 ```
+
+The UI type checker uses an isolated `vue-tsc` and TypeScript-native bridge so the app retains its TypeScript 7 dependency. The checker script requires the bridge's pinned tsgo version to match the installed TypeScript version. Update them together. The bridge's Linux binaries require glibc 2.35 or newer; use a supported glibc environment for type checking.
 
 ## Docs site
 

@@ -252,6 +252,7 @@ make test-ui       # Playwright E2E tests (requires Postgres, build, Chromium)
 make lint          # go vet + golangci-lint + ESLint (same as CI)
 make lint-server   # go vet + golangci-lint
 make lint-ui       # ESLint
+make typecheck-ui  # Nuxt typecheck (first run npm ci in ui and ui/typecheck)
 make lint-sdk      # go vet + golangci-lint on sdk/go
 make vuln          # govulncheck
 make hash-password # Bcrypt hash CLI
@@ -289,9 +290,9 @@ Triggers on push/PR to `main` (skips when only SDK-owned paths change; see path 
 | Job | Command |
 |-----|---------|
 | Server | `make lint-server`, `go test` (with coverage upload to Codecov), `go build` |
-| UI | `npm ci`, `make lint-ui`, `npm run generate` |
+| UI | `npm ci` in `ui/` and `ui/typecheck/`, `make lint-ui`, `make typecheck-ui`, `npm run generate` |
 
-The UI job does **not** run `nuxt typecheck`. The UI is on TypeScript 7 (`typescript@^7.0.0`); `vue-tsc` still requires TypeScript 6's JS compiler API (`typescript/lib/tsc`), which TS 7 does not export. Tracked in [#114](https://github.com/alvarorg14/openlicensd/issues/114) (Post-1.0). Revisit when `vue-tsc` can consume TypeScript 7.1's programmatic API without a second `typescript` package.
+The UI job runs `nuxt typecheck` using an isolated `vue-tsc` and TypeScript-native bridge under `ui/typecheck/`. The app retains its TypeScript 7 dependency. `ui/scripts/typecheck.mjs` verifies that the bridge's pinned tsgo version matches the installed app TypeScript version; update both together. The bridge requires glibc 2.35 or newer on Linux.
 | E2E | `make ui`, `make server`, Playwright E2E (happy path, RBAC, revoke/delete, audit log) |
 | GoReleaser | `goreleaser check`, snapshot release |
 | Helm | `helm lint`, `helm template`, `helm package` |
