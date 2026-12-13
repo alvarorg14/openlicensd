@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
 	"github.com/alvarorg14/openlicensd/server/internal/store"
@@ -73,10 +74,11 @@ func TestLegacyReleasedSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	localID, linkedID, disabledID := uuid.New(), uuid.New(), uuid.New()
+	linkedHash := "$2a$10$w6lsMGg4BZVLWv0dqUXT2eUWcWhbh99FIECbPlBNeE.pu089T5E/2"
 	_, err = conn.Exec(ctx, `INSERT INTO users (id,email,name,role,auth_provider,external_id,password_hash,disabled_at) VALUES
 		($1,'local@example.com','Local','admin','local',NULL,'local-hash',NULL),
-		($2,'linked@example.com','Linked','operator','oidc','linked-subject','linked-hash',NULL),
-		($3,'disabled@example.com','Disabled','viewer','oidc','disabled-subject',NULL,NOW())`, localID, linkedID, disabledID)
+		($2,'linked@example.com','Linked','operator','oidc','linked-subject',$4,NULL),
+		($3,'disabled@example.com','Disabled','viewer','oidc','disabled-subject',NULL,NOW())`, localID, linkedID, disabledID, linkedHash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +123,7 @@ func TestLegacyReleasedSchema(t *testing.T) {
 	}
 	var preserved bool
 	err = conn.QueryRow(ctx, `SELECT
-		EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='operator' AND password_hash='linked-hash') AND
+		EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='operator' AND password_hash=$11) AND
 		EXISTS(SELECT 1 FROM users WHERE id=$2 AND role='admin' AND password_hash='local-hash') AND
 		EXISTS(SELECT 1 FROM users WHERE id=$3 AND disabled_at IS NOT NULL) AND
 		EXISTS(SELECT 1 FROM licenses WHERE id=$4 AND created_by=$5 AND product_id=$6 AND policy_id=$7) AND
@@ -131,7 +133,7 @@ func TestLegacyReleasedSchema(t *testing.T) {
 		EXISTS(SELECT 1 FROM license_machines WHERE id=$9 AND license_id=$4 AND fingerprint='machine-fingerprint') AND
 		EXISTS(SELECT 1 FROM audit_events WHERE id=$10 AND resource_id=$4 AND actor_user_id=$5) AND
 		(SELECT completed FROM legacy_oidc_migration WHERE id=TRUE) AND
-		NOT EXISTS(SELECT 1 FROM legacy_oidc_identities_pending)`, linkedID, localID, disabledID, licenseID, id, productID, policyID, tokenID, machineID, auditID).Scan(&preserved)
+		NOT EXISTS(SELECT 1 FROM legacy_oidc_identities_pending)`, linkedID, localID, disabledID, licenseID, id, productID, policyID, tokenID, machineID, auditID, linkedHash).Scan(&preserved)
 	if err != nil || !preserved {
 		t.Fatalf("legacy data preservation=%t err=%v", preserved, err)
 	}
@@ -144,6 +146,31 @@ func TestLegacyReleasedSchema(t *testing.T) {
 	}
 	if identity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://different.example.com", "release-subject"); err != nil || identity != nil {
 		t.Fatalf("repeat backfill remapped identity=%+v err=%v", identity, err)
+	}
+	linkedUser, err := st.GetUserByID(ctx, linkedID)
+	if err != nil || linkedUser == nil {
+		t.Fatalf("linked user=%+v err=%v", linkedUser, err)
+	}
+	linkedIdentity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://accounts.google.com", "linked-subject")
+	if err != nil || linkedIdentity == nil {
+		t.Fatalf("linked identity=%+v err=%v", linkedIdentity, err)
+	}
+	localSession, err := st.CreateSession(ctx, linkedID, "post-upgrade-local-session", store.AuthProviderLocal, nil, nil, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.GrantLocalReauthentication(ctx, linkedID, localSession.ID, store.ReauthIdentityUnlink, linkedHash); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.UnlinkIdentity(ctx, linkedID, linkedIdentity.ID, []string{"https://accounts.google.com"}, true, linkedUser, localSession.ID, &localSession.ID); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := st.MigrateLegacyOIDC(ctx, "https://accounts.google.com"); err != nil || count != 0 {
+		t.Fatalf("backfill after unlink: count=%d err=%v", count, err)
+	}
+	detached, err := st.GetIdentityByIssuerAndSubject(ctx, "https://accounts.google.com", "linked-subject")
+	if err != nil || detached == nil || detached.ID != linkedIdentity.ID || detached.UserID != linkedID || detached.State != store.IdentityDetached {
+		t.Fatalf("detached identity was not preserved: %+v err=%v", detached, err)
 	}
 }
 
