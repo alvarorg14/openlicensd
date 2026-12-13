@@ -83,6 +83,7 @@ export default defineConfig({
           { text: 'Security', link: '/oidc/security' },
           { text: 'Troubleshooting', link: '/oidc/troubleshooting' },
           { text: 'Compatibility', link: '/oidc/compatibility' },
+          { text: 'Hosted validation', link: '/oidc/hosted-validation' },
         ],
       },
       {
