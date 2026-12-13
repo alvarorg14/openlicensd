@@ -20,7 +20,7 @@ This runbook covers what is shared across replicas, whether session stickiness i
 |---------|---------|---------|
 | Admin sessions | SHA-256 hash in PostgreSQL `sessions` table; token in `openlicensd_session` cookie | **No** — any replica validates via the shared database |
 | CSRF | Double-submit cookie (`openlicensd_csrf`) + `X-CSRF-Token` header; not stored server-side | **No** |
-| OIDC state / nonce / PKCE | Browser-bound encrypted transactions in PostgreSQL (10-minute TTL), with a browser cookie; session created after callback | **No** — login and callback can hit different pods |
+| OIDC state / nonce / PKCE | Encrypted transactions in PostgreSQL (10-minute TTL), bound to the initiating browser by a cookie and consumed once; session created after callback | **No** — login and callback can hit different pods |
 | Login lockout | PostgreSQL `users.failed_login_attempts` / `locked_until` | **No** |
 
 The Helm chart Service and Ingress do not set `sessionAffinity`. Do not add sticky sessions unless you have an unrelated operational reason — the application does not need them.
@@ -30,7 +30,7 @@ The Helm chart Service and Ingress do not set `sessionAffinity`. Do not add stic
 | Component | Shared across replicas? | Notes |
 |-----------|-------------------------|-------|
 | Products, policies, licenses, machines, users | **Yes** (PostgreSQL) | Source of truth for all replicas |
-| Sessions | **Yes** (PostgreSQL) | Expired/revoked sessions cleaned up by each replica (idempotent DELETE); `idx_sessions_expires_at` backs the cleanup query |
+| Sessions and identity revocation | **Yes** (PostgreSQL) | Revocation applies across replicas. Expired/revoked sessions are cleaned up by each replica (idempotent DELETE); `idx_sessions_expires_at` backs the cleanup query |
 | Rate limits (`memory` backend) | **No** | Per-process token buckets; effective limit × replica count |
 | Rate limits (`postgres` backend) | **Yes** (PostgreSQL `rate_limit_buckets`) | One global per-IP budget; idle bucket pruning uses `idx_rate_limit_buckets_updated_at`; see below |
 | Prometheus metrics | **No** | Per-process counters and gauges; scrape every pod |
@@ -138,5 +138,5 @@ For autoscaling, topology spread, and NetworkPolicy examples, see [deployment.md
 - [troubleshooting.md](troubleshooting.md) — common failures: database, migrations, OIDC, Harbor
 - [configuration.md](configuration.md) — environment variables and Helm value mapping
 - [metrics.md](metrics.md) — Prometheus metric catalog
-- [oidc-sso.md](oidc-sso.md) — OIDC cookie flow (HA-safe across replicas)
+- [oidc-sso.md](oidc-sso.md) — OIDC authentication and browser-bound transactions (HA-safe across replicas)
 - [charts/openlicensd/README.md](../charts/openlicensd/README.md) — Helm chart reference

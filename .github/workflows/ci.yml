@@ -288,6 +288,11 @@ jobs:
       - name: Validate Helm OIDC migration and examples
         run: bash tests/helm-oidc.sh
 
+      - name: Verify generated Helm documentation
+        run: |
+          go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.14.2 --chart-search-root=charts/openlicensd
+          git diff --exit-code -- charts/openlicensd/README.md
+
       - name: Validate deployment strategies
         run: |
           rolling=$(helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml --show-only templates/deployment.yaml)

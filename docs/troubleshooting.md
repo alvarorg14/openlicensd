@@ -175,36 +175,8 @@ OIDC routes return `404` when the feature is disabled.
 
 ### Runtime login failures
 
-Most callback errors redirect to `/login?error=sso_failed`. The login page shows:
+Callback failures normally redirect to a generic SSO error. The server logs a bounded `reason`, configured `provider_id`, operation, and request ID without tokens or authorization codes. See the [OIDC troubleshooting guide](oidc/troubleshooting.md) for current reason codes, evidence, and safe remediation. Browser-bound encrypted transactions are stored in PostgreSQL and expire; restart a failed or expired flow in the same browser.
 
-> Single sign-on failed. Please try again or use your email and password.
-
-The server logs a **warn** line with a `reason` code (the underlying error is **not** logged for exchange/user/session failures):
-
-| `reason` | When |
-|----------|------|
-| `provider_error` | IdP returned `?error=…` (e.g. `redirect_uri_mismatch`) |
-| `state_missing` | OIDC state cookie missing (often `COOKIE_SECURE` over HTTP) |
-| `state_mismatch` | State cookie does not match callback |
-| `nonce_missing` | Nonce cookie missing |
-| `verifier_missing` | PKCE verifier cookie missing |
-| `code_missing` | No authorization `code` in callback |
-| `exchange_failed` | Token exchange or ID token verification failed |
-| `email_unverified` | ID token `email_verified` claim is missing or `false` |
-| `user_resolution_failed` | User create/link failed or user disabled |
-| `session_creation_failed` | Session could not be created |
-
-| Symptom | Likely cause | Fix |
-|---------|--------------|-----|
-| `redirect_uri_mismatch` from IdP | Redirect URI not registered | Align IdP with `OPENLICENSD_OIDC_REDIRECT_URL` exactly |
-| `reason=exchange_failed` | Wrong client secret, missing `email` claim, clock skew | Verify secret and scopes; ensure IdP returns `email`; sync NTP |
-| `reason=email_unverified` | IdP did not verify the email address | Enable email verification in the IdP; ensure the ID token includes `email_verified: true` |
-| `reason=state_missing` / `nonce_missing` | Cookies not stored | Use HTTPS, or set `OPENLICENSD_COOKIE_SECURE=false` for local HTTP only |
-| SSO button missing | OIDC disabled | Set `OPENLICENSD_OIDC_ENABLED=true` and restart |
-| `504 request timeout` during callback | Slow IdP or database | Increase `OPENLICENSD_REQUEST_TIMEOUT_SECONDS`; check DB latency |
-| `413 request body too large` | Payload exceeds body limit | Reduce request size or increase `OPENLICENSD_REQUEST_BODY_MAX_BYTES` |
-
-For provider setup, redirect URI registration, and role provisioning, see [oidc-sso.md](oidc-sso.md).
 
 ## Harbor registry credentials
 

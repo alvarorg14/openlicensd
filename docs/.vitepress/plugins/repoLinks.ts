@@ -20,7 +20,7 @@ function getBaseDir(relativePath: string): string {
   if (ROOT_PAGES.has(relativePath)) {
     return ''
   }
-  return 'docs'
+  return path.posix.dirname(path.posix.join('docs', relativePath))
 }
 
 function resolveRepoPath(href: string, relativePath: string): string {

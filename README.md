@@ -78,7 +78,7 @@ Use it to gate access to your software, issue time-limited keys, track validatio
 - **Single binary** — API and admin UI in one deployable artifact
 - **Simple API** — public validation endpoint for client applications
 - **Harbor integration** — optional short-lived registry credentials for container image distribution
-- **OIDC SSO** — optional single sign-on via any standards-compliant identity provider
+- **OIDC SSO** — optional single sign-on through OIDC providers meeting the documented claim requirements
 - **Kubernetes-ready** — Helm chart with Ingress, External Secrets, and health probes
 
 ## ⚖️ Comparison
@@ -275,13 +275,15 @@ See [docs/harbor-registry-credentials.md](docs/harbor-registry-credentials.md) f
 
 Configure multiple simultaneous OIDC providers using `OPENLICENSD_OIDC_PROVIDERS`; see the [OIDC SSO guide](docs/oidc-sso.md#multiple-providers) for provider-specific settings and Helm examples.
 
+Start with [authentication setup](docs/oidc/getting-started.md), then choose the [Google](docs/oidc/google.md), [Microsoft Entra](docs/oidc/microsoft-entra-id.md), or [generic OIDC](docs/oidc/generic.md) guide. See [configuration](docs/oidc/configuration.md), [migration](docs/oidc/migration.md), and [troubleshooting](docs/oidc/troubleshooting.md) for operations. Hosted-provider validation status is recorded in the [compatibility matrix](docs/oidc/compatibility.md).
+
 Administrators can inspect provider metadata and informational related-account matches; matching email alone does not establish common ownership. Account security operations require fresh authentication. Unlinked identities remain reserved, and administrators can revoke, restore, or explicitly release them. Existing unattributed OIDC sessions are revoked on upgrade; see the [upgrade guide](docs/upgrade.md#identity-lifecycle-and-session-security) before deploying.
 
 Optional provider-scoped role mappings assign a role from trusted `roles` or `groups` ID-token claims when an account is created. An optional claim allowlist can restrict each subsequent sign-in. See [role mapping and access policy](docs/oidc-sso.md#role-mapping-and-access-policy).
 
 Users can link and remove sign-in methods from **Account security** after signing in again. Administrators can inspect linked identities and manage them through the API. See [identity management](docs/oidc-sso.md#managing-linked-identities) for recovery and rollout considerations.
 
-When `OPENLICENSD_OIDC_ENABLED=true`, admins can sign in through any standards-compliant OIDC identity provider (Google, Keycloak, Okta, GitLab, and others). By default, users are provisioned on first login when the IdP issues `email_verified: true`; Microsoft Entra ID can use the explicit tenant-specific trusted-issuer policy described in the OIDC guide. Roles are managed locally in the admin UI.
+When `OPENLICENSD_OIDC_ENABLED=true`, admins can sign in through configured Google, Microsoft Entra, or generic OIDC providers that meet the documented claim requirements. By default, users are provisioned on first login when the IdP issues `email_verified: true`; Microsoft Entra ID can use the explicit tenant-specific trusted-issuer policy described in the OIDC guide. Roles are managed locally in the admin UI.
 
 Register this redirect URI with your IdP:
 

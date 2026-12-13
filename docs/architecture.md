@@ -300,6 +300,39 @@ sequenceDiagram
 
 The `user_identities` table is authoritative; legacy `users.auth_provider` and `users.external_id` columns remain for compatibility and historical migration. Removing them requires a separate compatibility decision and migration. OIDC identities are resolved by issuer and subject. Optional provider claim mappings assign roles only when an account is created; access policies are checked at sign-in, and existing roles remain locally managed. See [oidc-sso.md](oidc-sso.md) for provider setup.
 
+```mermaid
+flowchart TD
+  UI[Login] --> REG[Provider registry]
+  REG --> TX[Browser-bound encrypted transaction]
+  TX --> IDP[Identity provider]
+  IDP --> TOKEN[Signature and token validation]
+  TOKEN --> POLICY[Identity and email policy]
+  POLICY --> ACCESS[Provider access policy]
+  ACCESS --> IDENTITY[Resolve issuer and subject]
+  IDENTITY --> STATE[Identity lifecycle checks]
+  STATE --> PROVISION[Resolve or provision user]
+  PROVISION --> SESSION[Attributed session]
+```
+
+```mermaid
+erDiagram
+  USERS ||--o{ USER_IDENTITIES : has
+  USERS ||--o{ SESSIONS : owns
+  USER_IDENTITIES o|--o{ SESSIONS : authenticates
+  USER_IDENTITIES {
+    string issuer
+    string subject
+    string state
+  }
+  OIDC_AUTH_TRANSACTIONS {
+    string provider_id
+    string purpose
+    datetime expires_at
+  }
+```
+
+Discovery supplies endpoints and signing keys. The transaction holds encrypted state, nonce, and PKCE verifier data bound to the browser and provider; it expires and is consumed once across replicas. Token verification precedes identity and access policy checks. Exact issuer/subject resolution and lifecycle checks precede provisioning; optional claim mappings apply only on creation. Session creation revalidates the user and identity atomically. Sensitive identity mutations require scoped fresh authentication and record audit events. See [security](oidc/security.md) and [scaling](scaling.md).
+
 ## HTTP routing
 
 | Method | Path | Auth | Notes |

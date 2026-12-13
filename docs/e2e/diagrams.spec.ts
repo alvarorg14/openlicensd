@@ -18,7 +18,7 @@ test('diagrams render across navigation and appearance changes', async ({ page }
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto('architecture')
-  await expectDiagrams(page, 5)
+  await expectDiagrams(page, 7)
 
   const firstDiagram = page.locator('.language-mermaid').first()
   await firstDiagram.scrollIntoViewIfNeeded()
@@ -26,12 +26,23 @@ test('diagrams render across navigation and appearance changes', async ({ page }
   await page.locator('.VPSwitchAppearance:visible').first().click()
   await expect(page.locator('html')).toHaveClass(/dark/)
   await expect.poll(() => firstDiagram.locator('svg').getAttribute('id')).not.toBe(oldSvgId)
-  await expectDiagrams(page, 5)
+  await expectDiagrams(page, 7)
 
   await page.locator('a[href="/openlicensd/oidc-sso.html"]').first().click()
   await expect(page).toHaveURL(/\/oidc-sso\.html$/)
-  await expectDiagrams(page, 1)
+  await expectDiagrams(page, 2)
   await expect(page.locator('div.language-text pre').first()).toBeVisible()
+  await expect(page.locator('#upgrading-existing-oidc-identities')).toHaveCount(1)
+  await expect(page.locator('#multiple-providers')).toHaveCount(1)
+
+  await page.locator('a[href="/openlicensd/oidc/provider-transition.html"]').first().click()
+  await expect(page).toHaveURL(/\/oidc\/provider-transition\.html$/)
+  await expectDiagrams(page, 1)
+  await page.locator('a[href="/openlicensd/oidc/google.html"]').first().click()
+  await expect(page).toHaveURL(/\/oidc\/google\.html$/)
+  await expect(page.getByText('OPENLICENSD_OIDC_GOOGLE_ISSUER_URL=https://accounts.google.com', { exact: false }).first()).toBeVisible()
+  await page.locator('a[href="/openlicensd/oidc/account-linking.html"]').first().click()
+  await expect(page).toHaveURL(/\/oidc\/account-linking\.html$/)
 
   await page.locator('a[href="/openlicensd/harbor-registry-credentials.html"]').first().click()
   await expect(page).toHaveURL(/\/harbor-registry-credentials\.html$/)
