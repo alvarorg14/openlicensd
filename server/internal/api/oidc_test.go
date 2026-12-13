@@ -474,6 +474,59 @@ func TestOIDCCallbackRejectsMissingSubject(t *testing.T) {
 	}
 }
 
+func TestOIDCCallbackRejectsAmbiguousParameters(t *testing.T) {
+	idp := newMockOIDCProvider(t, "callback-parameters-client")
+	handler, _ := setupOIDCTestEnv(t, idp, "http://example.com/api/v1/auth/oidc/callback")
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"duplicate state", "code=test-code&state=%s&state=%s"},
+		{"duplicate code", "state=%s&code=test-code&code=other"},
+		{"provider error", "state=%s&error=access_denied"},
+		{"error and code", "state=%s&error=access_denied&code=test-code"},
+		{"duplicate error", "state=%s&error=access_denied&error=other"},
+		{"wrong issuer", "state=%s&code=test-code&iss=https%%3A%%2F%%2Fevil.example"},
+		{"duplicate issuer", "state=%s&code=test-code&iss=first&iss=second"},
+		{"missing code", "state=%s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			login := httptest.NewRecorder()
+			handler.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login", nil))
+			state, _, _ := oidcLoginParams(t, login)
+			args := []any{url.QueryEscape(state)}
+			if tc.name == "duplicate state" {
+				args = append(args, url.QueryEscape(state))
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?"+fmt.Sprintf(tc.query, args...), nil)
+			for _, cookie := range login.Result().Cookies() {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusFound || response.Header().Get("Location") != "/login?error=sso_failed" || findCookie(response.Result().Cookies(), auth.SessionCookieName) != nil {
+				t.Fatalf("ambiguous callback accepted: status=%d location=%q", response.Code, response.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+func TestOIDCLoginIgnoresUntrustedProviderConfiguration(t *testing.T) {
+	idp := newMockOIDCProvider(t, "configured-client")
+	redirectURL := "http://example.com/api/v1/auth/oidc/callback"
+	handler, _ := setupOIDCTestEnv(t, idp, redirectURL)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?issuer=https%3A%2F%2Fevil.example&client_id=attacker&redirect_uri=https%3A%2F%2Fevil.example%2Fcallback&scope=admin", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	location, err := url.Parse(response.Header().Get("Location"))
+	if err != nil || response.Code != http.StatusFound {
+		t.Fatalf("login redirect: status=%d location=%q err=%v", response.Code, response.Header().Get("Location"), err)
+	}
+	if location.Scheme+"://"+location.Host != idp.issuer || location.Query().Get("client_id") != idp.clientID || location.Query().Get("redirect_uri") != redirectURL || location.Query().Get("scope") != "openid profile email" {
+		t.Fatalf("request changed provider configuration: %s", location)
+	}
+}
+
 func TestOIDCExchangeDirect_WithPicture(t *testing.T) {
 	idp := newMockOIDCProvider(t, "exchange-picture-client")
 	ctx := context.Background()
