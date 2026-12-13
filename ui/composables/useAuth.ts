@@ -7,7 +7,7 @@ export const getCsrfToken = (): string | null => {
     return null
   }
   const match = document.cookie.match(new RegExp(`(?:^|; )${CSRF_COOKIE}=([^;]*)`))
-  return match ? decodeURIComponent(match[1]) : null
+  return match?.[1] !== undefined ? decodeURIComponent(match[1]) : null
 }
 
 export const useAuth = () => {

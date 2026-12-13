@@ -43,9 +43,9 @@ const productSearchTerm = ref('')
 const policySearchTerm = ref('')
 
 const selectedProduct = computed({
-  get: () => productId.value,
-  set: (value: string | null) => {
-    productId.value = value
+  get: () => productId.value ?? undefined,
+  set: (value: string | undefined) => {
+    productId.value = value ?? null
     policyId.value = null
     policySelect.clearItems()
     if (value) {
@@ -55,9 +55,9 @@ const selectedProduct = computed({
 })
 
 const selectedPolicy = computed({
-  get: () => policyId.value,
-  set: (value: string | null) => {
-    policyId.value = value
+  get: () => policyId.value ?? undefined,
+  set: (value: string | undefined) => {
+    policyId.value = value ?? null
   }
 })
 
