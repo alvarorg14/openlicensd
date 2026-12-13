@@ -134,6 +134,64 @@ func TestConcurrentUnlinkAndSessionCreation(t *testing.T) {
 	}
 }
 
+func TestConcurrentAdminRevocationAndSessionCreation(t *testing.T) {
+	ctx := context.Background()
+	st, _ := isolatedRecoveryStore(t)
+	hash, err := auth.HashPassword("local-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := st.CreateUser(ctx, "admin-race@example.com", "Admin", &hash, store.RoleAdmin, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := st.CreateUser(ctx, "target-race@example.com", "Target", &hash, store.RoleViewer, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSession, err := st.CreateSession(ctx, admin.ID, "admin-race-session", store.AuthProviderLocal, nil, nil, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := st.CreateUserIdentity(ctx, store.UserIdentity{UserID: target.ID, ProviderID: "example", Issuer: "https://idp.example", Subject: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.GrantLocalReauthentication(ctx, admin.ID, adminSession.ID, store.ReauthIdentityAdmin, hash); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	go func() {
+		<-start
+		_, err := st.CreateOIDCSession(ctx, target.ID, "revocation-race-oidc", "example", identity.ID, nil, nil, time.Now().Add(time.Hour))
+		if errors.Is(err, store.ErrIdentityInactive) {
+			err = nil
+		}
+		errs <- err
+	}()
+	go func() {
+		<-start
+		errs <- st.AdminIdentityTransition(ctx, identity.ID, admin.ID, adminSession.ID, "revoke", store.AuthAvailability{LocalEnabled: true})
+	}()
+	close(start)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	revoked, err := st.GetIdentityByID(ctx, identity.ID)
+	if err != nil || revoked == nil || revoked.State != store.IdentityRevoked {
+		t.Fatalf("identity not revoked: %+v %v", revoked, err)
+	}
+	if session, err := st.GetSessionByTokenHash(ctx, "revocation-race-oidc"); err != nil || session != nil {
+		t.Fatalf("revoked identity left usable session: %+v %v", session, err)
+	}
+}
+
 func TestDeletedUserLeavesRevokedIdentityReservation(t *testing.T) {
 	ctx := context.Background()
 	st, _ := isolatedRecoveryStore(t)
