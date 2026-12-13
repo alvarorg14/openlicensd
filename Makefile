@@ -1,4 +1,4 @@
-.PHONY: help dev dev-db dev-db-reset dev-server dev-ui docs-dev docs-build stack-up stack-down stack-logs ui server test test-sdk test-ui lint lint-server lint-ui lint-sdk typecheck-ui vuln hash-password build release
+.PHONY: help dev dev-db dev-db-reset dev-server dev-ui docs-dev docs-build stack-up stack-down stack-logs ui server test test-sdk test-ui test-ui-unit lint lint-server lint-ui lint-sdk typecheck-ui vuln hash-password build release
 
 .DEFAULT_GOAL := help
 
@@ -68,6 +68,9 @@ test: test-sdk ## Run Go tests
 
 test-sdk: ## Run Go SDK tests
 	cd sdk/go && go test ./...
+
+test-ui-unit: ## Run frontend unit tests
+	cd ui && npm run test:unit
 
 test-ui: server ## Run Playwright UI smoke tests (requires Postgres and Chromium)
 	@test -f bin/openlicensd || (echo "Missing bin/openlicensd. Run: make server" && exit 1)

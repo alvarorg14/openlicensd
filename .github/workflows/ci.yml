@@ -112,6 +112,9 @@ jobs:
       - name: Type-check
         run: make typecheck-ui
 
+      - name: Unit tests
+        run: make test-ui-unit
+
       - name: Generate
         run: make ui
 

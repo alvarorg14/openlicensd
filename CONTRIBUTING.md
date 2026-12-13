@@ -50,6 +50,9 @@ make lint
 cd ui && npm ci && npm ci --prefix typecheck && cd ..
 make typecheck-ui
 
+# Run frontend unit tests
+make test-ui-unit
+
 # Generate admin password hash
 make hash-password PASSWORD=yourpassword
 ```
