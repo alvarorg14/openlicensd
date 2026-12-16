@@ -94,14 +94,26 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: ui/package-lock.json
+          cache-dependency-path: |
+            ui/package-lock.json
+            ui/typecheck/package-lock.json
 
       - name: Install
         working-directory: ui
         run: npm ci
 
+      - name: Install type checker
+        working-directory: ui/typecheck
+        run: npm ci
+
       - name: Lint
         run: make lint-ui
+
+      - name: Type-check
+        run: make typecheck-ui
+
+      - name: Unit tests
+        run: make test-ui-unit
 
       - name: Generate
         run: make ui

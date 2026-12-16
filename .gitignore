@@ -13,6 +13,7 @@ server/vendor/
 
 # Node
 ui/node_modules/
+ui/typecheck/node_modules/
 ui/.nuxt/
 ui/.output/
 ui/dist

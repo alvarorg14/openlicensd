@@ -8,7 +8,7 @@ export const resourceTypeLabels: Record<string, string> = {
   session: 'Session'
 }
 
-export const resourceTypeBadgeColors: Record<string, string> = {
+export const resourceTypeBadgeColors: Record<string, 'primary' | 'info' | 'success' | 'warning' | 'secondary' | 'neutral'> = {
   license: 'primary',
   product: 'info',
   policy: 'success',

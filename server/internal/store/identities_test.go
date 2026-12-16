@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alvarorg14/openlicensd/server/internal/config"
 	"github.com/alvarorg14/openlicensd/server/internal/store"
@@ -72,12 +73,38 @@ func TestLegacyReleasedSchema(t *testing.T) {
 	if _, err = conn.Exec(ctx, `INSERT INTO users (id,email,name,role,auth_provider,external_id) VALUES ($1,'release@example.com','Release User','admin','oidc','release-subject')`, id); err != nil {
 		t.Fatal(err)
 	}
+	localID, linkedID, disabledID := uuid.New(), uuid.New(), uuid.New()
+	linkedHash := "$2a$10$w6lsMGg4BZVLWv0dqUXT2eUWcWhbh99FIECbPlBNeE.pu089T5E/2"
+	_, err = conn.Exec(ctx, `INSERT INTO users (id,email,name,role,auth_provider,external_id,password_hash,disabled_at) VALUES
+		($1,'local@example.com','Local','admin','local',NULL,'local-hash',NULL),
+		($2,'linked@example.com','Linked','operator','oidc','linked-subject',$4,NULL),
+		($3,'disabled@example.com','Disabled','viewer','oidc','disabled-subject',NULL,NOW())`, localID, linkedID, disabledID, linkedHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	productID, policyID, licenseID, tokenID, machineID, auditID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for _, query := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO products(id,name,code) VALUES ($1,'Product','PRODUCT')`, []any{productID}},
+		{`INSERT INTO policies(id,product_id,name) VALUES ($1,$2,'Policy')`, []any{policyID, productID}},
+		{`INSERT INTO licenses(id,label,key_hash,key_prefix,product_id,policy_id,created_by) VALUES ($1,'License','hash','prefix',$2,$3,$4)`, []any{licenseID, productID, policyID, id}},
+		{`INSERT INTO api_tokens(id,name,token_hash,token_prefix,role,created_by) VALUES ($1,'Token','token-hash','token','operator',$2)`, []any{tokenID, linkedID}},
+		{`INSERT INTO license_machines(id,license_id,fingerprint) VALUES ($1,$2,'machine-fingerprint')`, []any{machineID, licenseID}},
+		{`INSERT INTO audit_events(id,action,resource_type,resource_id,actor_user_id,actor_name,actor_role,auth_method,request_method,request_path,response_status) VALUES ($1,'license.create','license',$2,$3,'Release User','admin','session','POST','/api/v1/licenses',201)`, []any{auditID, licenseID, id}},
+		{`INSERT INTO sessions(user_id,token_hash,auth_provider,expires_at) VALUES ($1,'old-oidc','oidc',NOW()+interval '1 hour'),($2,'old-local','local',NOW()+interval '1 hour')`, []any{id, localID}},
+	} {
+		if _, err = conn.Exec(ctx, query.sql, query.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	st, err := store.New(ctx, u.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if count, err := st.MigrateLegacyOIDC(ctx, "https://accounts.google.com"); err != nil || count != 1 {
+	if count, err := st.MigrateLegacyOIDC(ctx, "https://accounts.google.com"); err != nil || count != 3 {
 		t.Fatalf("backfill: count=%d err=%v", count, err)
 	}
 	identity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://accounts.google.com", "release-subject")
@@ -87,6 +114,63 @@ func TestLegacyReleasedSchema(t *testing.T) {
 	user, err := st.GetUserByID(ctx, id)
 	if err != nil || user == nil || user.Role != store.RoleAdmin {
 		t.Fatalf("user=%+v err=%v", user, err)
+	}
+	for subject, wantID := range map[string]uuid.UUID{"linked-subject": linkedID, "disabled-subject": disabledID} {
+		identity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://accounts.google.com", subject)
+		if err != nil || identity == nil || identity.UserID != wantID {
+			t.Fatalf("identity %s=%+v err=%v", subject, identity, err)
+		}
+	}
+	var preserved bool
+	err = conn.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='operator' AND password_hash=$11) AND
+		EXISTS(SELECT 1 FROM users WHERE id=$2 AND role='admin' AND password_hash='local-hash') AND
+		EXISTS(SELECT 1 FROM users WHERE id=$3 AND disabled_at IS NOT NULL) AND
+		EXISTS(SELECT 1 FROM licenses WHERE id=$4 AND created_by=$5 AND product_id=$6 AND policy_id=$7) AND
+		EXISTS(SELECT 1 FROM api_tokens WHERE id=$8 AND token_hash='token-hash' AND created_by=$1) AND
+		EXISTS(SELECT 1 FROM sessions WHERE token_hash='old-oidc' AND revoked_at IS NOT NULL) AND
+		EXISTS(SELECT 1 FROM sessions WHERE token_hash='old-local' AND revoked_at IS NULL) AND
+		EXISTS(SELECT 1 FROM license_machines WHERE id=$9 AND license_id=$4 AND fingerprint='machine-fingerprint') AND
+		EXISTS(SELECT 1 FROM audit_events WHERE id=$10 AND resource_id=$4 AND actor_user_id=$5) AND
+		(SELECT completed FROM legacy_oidc_migration WHERE id=TRUE) AND
+		NOT EXISTS(SELECT 1 FROM legacy_oidc_identities_pending)`, linkedID, localID, disabledID, licenseID, id, productID, policyID, tokenID, machineID, auditID, linkedHash).Scan(&preserved)
+	if err != nil || !preserved {
+		t.Fatalf("legacy data preservation=%t err=%v", preserved, err)
+	}
+	token, err := st.GetAPITokenByHash(ctx, "token-hash")
+	if err != nil || token == nil || token.ID != tokenID || token.Role != store.RoleOperator {
+		t.Fatalf("legacy API token=%+v err=%v", token, err)
+	}
+	if count, err := st.MigrateLegacyOIDC(ctx, "https://different.example.com"); err != nil || count != 0 {
+		t.Fatalf("repeat backfill: count=%d err=%v", count, err)
+	}
+	if identity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://different.example.com", "release-subject"); err != nil || identity != nil {
+		t.Fatalf("repeat backfill remapped identity=%+v err=%v", identity, err)
+	}
+	linkedUser, err := st.GetUserByID(ctx, linkedID)
+	if err != nil || linkedUser == nil {
+		t.Fatalf("linked user=%+v err=%v", linkedUser, err)
+	}
+	linkedIdentity, err := st.GetIdentityByIssuerAndSubject(ctx, "https://accounts.google.com", "linked-subject")
+	if err != nil || linkedIdentity == nil {
+		t.Fatalf("linked identity=%+v err=%v", linkedIdentity, err)
+	}
+	localSession, err := st.CreateSession(ctx, linkedID, "post-upgrade-local-session", store.AuthProviderLocal, nil, nil, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.GrantLocalReauthentication(ctx, linkedID, localSession.ID, store.ReauthIdentityUnlink, linkedHash); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.UnlinkIdentity(ctx, linkedID, linkedIdentity.ID, []string{"https://accounts.google.com"}, true, linkedUser, localSession.ID, &localSession.ID); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := st.MigrateLegacyOIDC(ctx, "https://accounts.google.com"); err != nil || count != 0 {
+		t.Fatalf("backfill after unlink: count=%d err=%v", count, err)
+	}
+	detached, err := st.GetIdentityByIssuerAndSubject(ctx, "https://accounts.google.com", "linked-subject")
+	if err != nil || detached == nil || detached.ID != linkedIdentity.ID || detached.UserID != linkedID || detached.State != store.IdentityDetached {
+		t.Fatalf("detached identity was not preserved: %+v err=%v", detached, err)
 	}
 }
 

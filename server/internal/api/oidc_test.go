@@ -50,6 +50,7 @@ type mockOIDCPending struct {
 	tenantID          string
 	objectID          string
 	omitEmail         bool
+	omitSubject       bool
 	tokenOverrides    map[string]any
 	invalidSignature  bool
 	challenge         string
@@ -151,7 +152,7 @@ func newMockOIDCProviderWithTLS(t *testing.T, clientID string, useTLS bool) *moc
 			name = "OIDC User"
 		}
 
-		idToken, err := m.signIDToken(sub, email, name, pending.picture, pending.nonce, pending.emailVerified, pending.omitEmailVerified, pending.tenantID, pending.objectID, pending.omitEmail, pending.tokenOverrides, pending.invalidSignature)
+		idToken, err := m.signIDToken(sub, email, name, pending.picture, pending.nonce, pending.emailVerified, pending.omitEmailVerified, pending.tenantID, pending.objectID, pending.omitEmail, pending.omitSubject, pending.tokenOverrides, pending.invalidSignature)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -180,7 +181,7 @@ func (m *mockOIDCProvider) setPending(code, nonce, sub, email, name, picture str
 	}
 }
 
-func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, emailVerified *bool, omitEmailVerified bool, tenantID, objectID string, omitEmail bool, overrides map[string]any, invalidSignature bool) (string, error) {
+func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, emailVerified *bool, omitEmailVerified bool, tenantID, objectID string, omitEmail, omitSubject bool, overrides map[string]any, invalidSignature bool) (string, error) {
 	m.keyMu.RLock()
 	defer m.keyMu.RUnlock()
 	signer, err := jose.NewSigner(
@@ -210,6 +211,9 @@ func (m *mockOIDCProvider) signIDToken(sub, email, name, picture, nonce string, 
 	}
 	if omitEmail {
 		delete(claims, "email")
+	}
+	if omitSubject {
+		delete(claims, "sub")
 	}
 	if !omitEmailVerified {
 		verified := true
@@ -443,6 +447,83 @@ func TestOIDCCallbackCreatesUser(t *testing.T) {
 	sessionCookie := findCookie(callbackRec.Result().Cookies(), auth.SessionCookieName)
 	if sessionCookie == nil {
 		t.Fatalf("expected session cookie")
+	}
+}
+
+func TestOIDCCallbackRejectsMissingSubject(t *testing.T) {
+	idp := newMockOIDCProvider(t, "missing-subject-client")
+	handler, st := setupOIDCTestEnv(t, idp, "http://example.com/api/v1/auth/oidc/callback")
+	email := fmt.Sprintf("missing-sub-%s@example.com", uuid.NewString())
+
+	login := httptest.NewRecorder()
+	handler.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login", nil))
+	state, nonce, _ := oidcLoginParams(t, login)
+	idp.pending["test-code"] = mockOIDCPending{nonce: nonce, email: email, omitSubject: true}
+	callback := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?code=test-code&state="+url.QueryEscape(state), nil)
+	for _, cookie := range login.Result().Cookies() {
+		callback.AddCookie(cookie)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, callback)
+	if findCookie(response.Result().Cookies(), auth.SessionCookieName) != nil {
+		t.Fatal("missing subject established a session")
+	}
+	user, err := st.GetUserByEmail(context.Background(), email)
+	if err != nil || user != nil {
+		t.Fatalf("missing subject provisioned user=%+v err=%v", user, err)
+	}
+}
+
+func TestOIDCCallbackRejectsAmbiguousParameters(t *testing.T) {
+	idp := newMockOIDCProvider(t, "callback-parameters-client")
+	handler, _ := setupOIDCTestEnv(t, idp, "http://example.com/api/v1/auth/oidc/callback")
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"duplicate state", "code=test-code&state=%s&state=%s"},
+		{"duplicate code", "state=%s&code=test-code&code=other"},
+		{"provider error", "state=%s&error=access_denied"},
+		{"error and code", "state=%s&error=access_denied&code=test-code"},
+		{"duplicate error", "state=%s&error=access_denied&error=other"},
+		{"wrong issuer", "state=%s&code=test-code&iss=https%%3A%%2F%%2Fevil.example"},
+		{"duplicate issuer", "state=%s&code=test-code&iss=first&iss=second"},
+		{"missing code", "state=%s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			login := httptest.NewRecorder()
+			handler.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login", nil))
+			state, _, _ := oidcLoginParams(t, login)
+			args := []any{url.QueryEscape(state)}
+			if tc.name == "duplicate state" {
+				args = append(args, url.QueryEscape(state))
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?"+fmt.Sprintf(tc.query, args...), nil)
+			for _, cookie := range login.Result().Cookies() {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusFound || response.Header().Get("Location") != "/login?error=sso_failed" || findCookie(response.Result().Cookies(), auth.SessionCookieName) != nil {
+				t.Fatalf("ambiguous callback accepted: status=%d location=%q", response.Code, response.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+func TestOIDCLoginIgnoresUntrustedProviderConfiguration(t *testing.T) {
+	idp := newMockOIDCProvider(t, "configured-client")
+	redirectURL := "http://example.com/api/v1/auth/oidc/callback"
+	handler, _ := setupOIDCTestEnv(t, idp, redirectURL)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?issuer=https%3A%2F%2Fevil.example&client_id=attacker&redirect_uri=https%3A%2F%2Fevil.example%2Fcallback&scope=admin", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	location, err := url.Parse(response.Header().Get("Location"))
+	if err != nil || response.Code != http.StatusFound {
+		t.Fatalf("login redirect: status=%d location=%q err=%v", response.Code, response.Header().Get("Location"), err)
+	}
+	if location.Scheme+"://"+location.Host != idp.issuer || location.Query().Get("client_id") != idp.clientID || location.Query().Get("redirect_uri") != redirectURL || location.Query().Get("scope") != "openid profile email" {
+		t.Fatalf("request changed provider configuration: %s", location)
 	}
 }
 

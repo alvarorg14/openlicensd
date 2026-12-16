@@ -41,7 +41,7 @@ defineProps<{
   title: string
   description: string
   confirmLabel: string
-  confirmColor: 'error' | 'primary'
+  confirmColor: 'error' | 'primary' | 'warning'
   loading?: boolean
   error?: string
 }>()

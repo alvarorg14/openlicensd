@@ -12,7 +12,7 @@
       <UForm :state="form" class="space-y-4" @submit="onSubmit">
         <UFormField v-if="!policy" label="Product" name="product" required>
           <USelectMenu
-            v-model="form.productId"
+            v-model="selectedProduct"
             v-model:search-term="productSearchTerm"
             :items="productItems"
             value-key="value"
@@ -113,6 +113,10 @@ const expirationBasisOptions = [
 ]
 
 const productItems = computed(() => productSelect.items)
+const selectedProduct = computed({
+  get: () => form.productId ?? undefined,
+  set: (value: string | undefined) => { form.productId = value ?? null }
+})
 
 watch(open, async (value) => {
   if (!value) {

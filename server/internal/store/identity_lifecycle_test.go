@@ -134,6 +134,116 @@ func TestConcurrentUnlinkAndSessionCreation(t *testing.T) {
 	}
 }
 
+func TestConcurrentAdminRevocationAndSessionCreation(t *testing.T) {
+	ctx := context.Background()
+	st, _ := isolatedRecoveryStore(t)
+	hash, err := auth.HashPassword("local-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := st.CreateUser(ctx, "admin-race@example.com", "Admin", &hash, store.RoleAdmin, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := st.CreateUser(ctx, "target-race@example.com", "Target", &hash, store.RoleViewer, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSession, err := st.CreateSession(ctx, admin.ID, "admin-race-session", store.AuthProviderLocal, nil, nil, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := st.CreateUserIdentity(ctx, store.UserIdentity{UserID: target.ID, ProviderID: "example", Issuer: "https://idp.example", Subject: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.GrantLocalReauthentication(ctx, admin.ID, adminSession.ID, store.ReauthIdentityAdmin, hash); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	go func() {
+		<-start
+		_, err := st.CreateOIDCSession(ctx, target.ID, "revocation-race-oidc", "example", identity.ID, nil, nil, time.Now().Add(time.Hour))
+		if errors.Is(err, store.ErrIdentityInactive) {
+			err = nil
+		}
+		errs <- err
+	}()
+	go func() {
+		<-start
+		errs <- st.AdminIdentityTransition(ctx, identity.ID, admin.ID, adminSession.ID, "revoke", store.AuthAvailability{LocalEnabled: true})
+	}()
+	close(start)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	revoked, err := st.GetIdentityByID(ctx, identity.ID)
+	if err != nil || revoked == nil || revoked.State != store.IdentityRevoked {
+		t.Fatalf("identity not revoked: %+v %v", revoked, err)
+	}
+	if session, err := st.GetSessionByTokenHash(ctx, "revocation-race-oidc"); err != nil || session != nil {
+		t.Fatalf("revoked identity left usable session: %+v %v", session, err)
+	}
+}
+
+func TestRevokedIdentitySurvivesStoreRestartAndAliasChange(t *testing.T) {
+	ctx := context.Background()
+	st, conn := isolatedRecoveryStore(t)
+	hash, err := auth.HashPassword("local-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := st.CreateUser(ctx, "restart-admin@example.com", "Admin", &hash, store.RoleAdmin, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := st.CreateUser(ctx, "restart-target@example.com", "Target", &hash, store.RoleViewer, store.AuthProviderLocal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSession, err := st.CreateSession(ctx, admin.ID, "restart-admin-session", store.AuthProviderLocal, nil, nil, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := st.CreateUserIdentity(ctx, store.UserIdentity{UserID: target.ID, ProviderID: "old-alias", Issuer: "https://idp.example", Subject: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.CreateOIDCSession(ctx, target.ID, "restart-oidc-session", "old-alias", identity.ID, nil, nil, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.GrantLocalReauthentication(ctx, admin.ID, adminSession.ID, store.ReauthIdentityAdmin, hash); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.AdminIdentityTransition(ctx, identity.ID, admin.ID, adminSession.ID, "revoke", store.AuthAvailability{LocalEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	reopened, err := store.New(ctx, conn.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	stored, err := reopened.GetIdentityByIssuerAndSubject(ctx, identity.Issuer, identity.Subject)
+	if err != nil || stored == nil || stored.ID != identity.ID || stored.State != store.IdentityRevoked {
+		t.Fatalf("revocation after restart: identity=%+v err=%v", stored, err)
+	}
+	if session, err := reopened.GetSessionByTokenHash(ctx, "restart-oidc-session"); err != nil || session != nil {
+		t.Fatalf("revoked session after restart: %+v %v", session, err)
+	}
+	claims := &oidc.Claims{Issuer: identity.Issuer, Subject: identity.Subject, Name: "Blocked"}
+	provider := config.OIDCConfig{ID: "new-alias", AutoProvision: true, DefaultRole: "admin", AdminSubjects: []string{identity.Subject}}
+	if _, err = auth.ResolveOIDCUser(ctx, reopened, provider, oidc.Policy{}, claims); !errors.Is(err, store.ErrIdentityInactive) {
+		t.Fatalf("revoked identity accepted after restart and alias change: %v", err)
+	}
+}
+
 func TestDeletedUserLeavesRevokedIdentityReservation(t *testing.T) {
 	ctx := context.Background()
 	st, _ := isolatedRecoveryStore(t)

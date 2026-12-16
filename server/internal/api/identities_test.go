@@ -61,6 +61,18 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	product, err := st.CreateProduct(ctx, "Existing product", "existing-product", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := st.CreatePolicy(ctx, product.ID, "Existing policy", nil, nil, store.ExpirationOnCreation, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	license, err := st.CreateLicense(ctx, "Existing license", "existing-license-hash", "prefix", product.ID, policy.ID, nil, nil, &user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	migrationConn, err := pgx.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +92,16 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := srv.Router(nil)
+	replicaStore, err := store.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replicaStore.Close()
+	replica, err := api.New(ctx, cfg, replicaStore, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaHandler := replica.Router(nil)
 	start := httptest.NewRecorder()
 	handler.ServeHTTP(start, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/first/login", nil))
 	state, nonce, _ := oidcLoginParams(t, start)
@@ -90,7 +112,7 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 			req.AddCookie(c)
 		}
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
+		replicaHandler.ServeHTTP(rec, req)
 		return rec
 	}
 	signedIn := callback("/api/v1/auth/oidc/first/callback", state, start.Result().Cookies())
@@ -178,13 +200,17 @@ func TestOIDCIdentityLinkingFlow(t *testing.T) {
 		t.Fatalf("identity=%+v err=%v", identity, err)
 	}
 	metricResponse := httptest.NewRecorder()
-	srv.MetricsHandler().ServeHTTP(metricResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	replica.MetricsHandler().ServeHTTP(metricResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if !strings.Contains(metricResponse.Body.String(), `openlicensd_oidc_callbacks_total{outcome="link",provider="second"} 1`) {
 		t.Fatal("missing link callback metric")
 	}
 	saved, err := st.GetUserByID(ctx, user.ID)
 	if err != nil || saved.Role != store.RoleOperator || saved.Email != email {
 		t.Fatalf("user changed: %+v %v", saved, err)
+	}
+	preserved, err := st.GetLicenseByID(ctx, license.ID)
+	if err != nil || preserved == nil || preserved.CreatedBy == nil || *preserved.CreatedBy != user.ID || preserved.ProductID != product.ID || preserved.PolicyID != policy.ID {
+		t.Fatalf("license changed during linking: %+v err=%v", preserved, err)
 	}
 	secondStart := httptest.NewRecorder()
 	handler.ServeHTTP(secondStart, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/second/login", nil))

@@ -1,4 +1,4 @@
-.PHONY: help dev dev-db dev-db-reset dev-server dev-ui docs-dev docs-build stack-up stack-down stack-logs ui server test test-sdk test-ui lint lint-server lint-ui lint-sdk vuln hash-password build release
+.PHONY: help dev dev-db dev-db-reset dev-server dev-ui docs-dev docs-build stack-up stack-down stack-logs ui server test test-sdk test-ui test-ui-unit lint lint-server lint-ui lint-sdk typecheck-ui vuln hash-password build release
 
 .DEFAULT_GOAL := help
 
@@ -69,6 +69,9 @@ test: test-sdk ## Run Go tests
 test-sdk: ## Run Go SDK tests
 	cd sdk/go && go test ./...
 
+test-ui-unit: ## Run frontend unit tests
+	cd ui && npm run test:unit
+
 test-ui: server ## Run Playwright UI smoke tests (requires Postgres and Chromium)
 	@test -f bin/openlicensd || (echo "Missing bin/openlicensd. Run: make server" && exit 1)
 	@test -f .env || test -n "$$OPENLICENSD_DATABASE_HOST" || (echo "Missing .env or OPENLICENSD_DATABASE_HOST. Copy from .env.example: cp .env.example .env" && exit 1)
@@ -84,6 +87,9 @@ lint-server: $(GOLANGCI_LINT) ## Run go vet and golangci-lint
 
 lint-ui: ## Run ESLint
 	cd ui && npm run lint
+
+typecheck-ui: ## Type-check the Nuxt UI (requires npm ci in ui/typecheck)
+	cd ui && npm run typecheck
 
 lint-sdk: $(GOLANGCI_LINT) ## Run go vet and golangci-lint on the Go SDK
 	cd sdk/go && go vet ./...

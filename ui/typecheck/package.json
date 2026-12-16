@@ -1,0 +1,11 @@
+{
+  "name": "openlicensd-ui-typecheck",
+  "private": true,
+  "devDependencies": {
+    "typescript": "npm:typescript-native-bridge@6.0.3-bridge.23.tsgo.7.0.2",
+    "vue-tsc": "3.4.1"
+  },
+  "overrides": {
+    "typescript": "$typescript"
+  }
+}
