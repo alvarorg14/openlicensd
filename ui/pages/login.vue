@@ -102,6 +102,7 @@
                       color="neutral"
                       variant="ghost"
                       :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                      :aria-label="showPassword ? 'Hide password' : 'Show password'"
                       :padded="false"
                       size="xs"
                       @click="showPassword = !showPassword"
