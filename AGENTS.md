@@ -298,6 +298,7 @@ The UI job runs `nuxt typecheck` using an isolated `vue-tsc` and TypeScript-nati
 | GoReleaser | `goreleaser check`, snapshot release |
 | Helm | `helm lint`, `helm template`, `helm package` |
 | OpenAPI | pinned `@redocly/cli` lint of `docs/openapi.yaml`; response-shape contract tests run in the Server job (`TestOpenAPIContract` in `server/internal/api/openapi_contract_test.go`) |
+| Publish development build | After the server CI jobs pass on an eligible push to `main`, publishes the signed and attested Linux amd64/arm64 GHCR image and matching Helm OCI chart as `0.0.0-dev.g<FULL_COMMIT_SHA>`. The job summary lists both digests. |
 
 ### Docs (`.github/workflows/docs.yml`)
 

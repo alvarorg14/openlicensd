@@ -130,6 +130,8 @@ built-in billing, or client SDKs beyond Go.
 
 Container images are published to `ghcr.io/alvarorg14/openlicensd` on release (image tags: `X.Y.Z`, `X.Y`, `latest`; git tags: `vX.Y.Z`). The Helm chart is published to `oci://ghcr.io/alvarorg14/charts/openlicensd`.
 
+To try merged changes before a release candidate, use a [development build from `main`](docs/deployment.md#development-builds-from-main). The CI run lists the exact version for both Docker and Helm.
+
 ```bash
 helm install openlicensd oci://ghcr.io/alvarorg14/charts/openlicensd \
   --version X.Y.Z \

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-alpine AS ui-builder
+FROM --platform=$BUILDPLATFORM node:24-alpine AS ui-builder
 
 WORKDIR /src/ui
 
@@ -10,7 +10,7 @@ RUN npm ci
 COPY ui/ ./
 RUN npm run generate
 
-FROM golang:1.27-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 
 RUN apk add --no-cache ca-certificates git
 
@@ -23,7 +23,9 @@ COPY server/ ./server/
 COPY --from=ui-builder /src/server/internal/static/dist ./server/internal/static/dist
 
 ARG VERSION=dev
-RUN cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+ARG TARGETOS
+ARG TARGETARCH
+RUN cd server && CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build \
     -trimpath \
     -ldflags="-s -w -X github.com/alvarorg14/openlicensd/server/internal/version.Version=${VERSION}" \
     -o /out/openlicensd \

@@ -387,6 +387,27 @@ curl -s -o /dev/null -w "%{http_code}\n" localhost:8080/healthz
 curl -s -o /dev/null -w "%{http_code}\n" localhost:8080/readyz
 ```
 
+## Development builds from `main`
+
+After a push to `main` changes the server, UI, chart, or build configuration and passes CI, the **Publish development build** job publishes a Linux amd64/arm64 image and a matching Helm chart to GHCR. Open that job's summary in [GitHub Actions](https://github.com/alvarorg14/openlicensd/actions/workflows/ci.yml) to find the version and both digests. The version is `0.0.0-dev.g<FULL_COMMIT_SHA>`, using the final commit of the push.
+
+Copy the version from the summary and use it in a test environment:
+
+```bash
+VERSION=0.0.0-dev.g0123456789abcdef0123456789abcdef01234567
+docker pull "ghcr.io/alvarorg14/openlicensd:${VERSION}"
+
+helm upgrade --install openlicensd-dev oci://ghcr.io/alvarorg14/charts/openlicensd \
+  --version "$VERSION" \
+  --namespace openlicensd-dev \
+  --create-namespace \
+  -f test-values.yaml
+```
+
+Set the connection to your test PostgreSQL instance and the bootstrap administrator in `test-values.yaml` using the [Helm installation settings](#install). The chart selects the matching image through its `appVersion`. For [Docker Compose](#docker-compose-evaluation), set `OPENLICENSD_IMAGE_TAG` to the same version.
+
+Development images are signed with Cosign and include a GitHub build provenance attestation. When adapting the [release verification commands](#releases), use the image digest from the CI summary and the Cosign certificate identity `https://github.com/alvarorg14/openlicensd/.github/workflows/ci.yml@refs/heads/main` with `--certificate-identity`.
+
 ## Releases
 
 Server version history lives in [CHANGELOG.md](../CHANGELOG.md). Publish a GitHub release to trigger Linux amd64/arm64 binaries, Docker images, and Helm chart packaging:
