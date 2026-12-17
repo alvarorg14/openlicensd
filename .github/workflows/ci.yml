@@ -382,6 +382,9 @@ jobs:
       - name: Package chart
         run: helm package charts/openlicensd
 
+      - name: Verify the development chart version and image tag
+        run: bash tests/development-build-version.sh
+
   openapi:
     name: OpenAPI
     runs-on: ubuntu-latest
@@ -406,8 +409,12 @@ jobs:
     name: Detect development build changes
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alvarorg14/openlicensd'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       publish: ${{ steps.changes.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -429,12 +436,26 @@ jobs:
           status=0
           git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- \
             server/ ui/ charts/openlicensd/ Dockerfile .dockerignore \
-            .github/workflows/ci.yml .github/scripts/oci-digest.sh || status=$?
+            .github/workflows/ci.yml .github/scripts/development-version.sh \
+            .github/scripts/oci-digest.sh || status=$?
           case "$status" in
             0) echo "publish=false" >> "$GITHUB_OUTPUT" ;;
             1) echo "publish=true" >> "$GITHUB_OUTPUT" ;;
             *) exit "$status" ;;
           esac
+
+      - name: Resolve development build version
+        id: version
+        if: steps.changes.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A rerun uses the original run creation time even if a new release is published.
+          run_created_at=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)
+          version=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate |
+            bash .github/scripts/development-version.sh "$GITHUB_SHA" "$run_created_at")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   publish-development:
     name: Publish development build
@@ -453,7 +474,7 @@ jobs:
       run:
         shell: bash
     env:
-      VERSION: 0.0.0-dev.g${{ github.sha }}
+      VERSION: ${{ needs.development-changes.outputs.version }}
       IMAGE: ghcr.io/alvarorg14/openlicensd
       CHART: ghcr.io/alvarorg14/charts/openlicensd
     steps:

@@ -389,12 +389,14 @@ curl -s -o /dev/null -w "%{http_code}\n" localhost:8080/readyz
 
 ## Development builds from `main`
 
-After a push to `main` changes the server, UI, chart, or build configuration and passes CI, the **Publish development build** job publishes a Linux amd64/arm64 image and a matching Helm chart to GHCR. Open that job's summary in [GitHub Actions](https://github.com/alvarorg14/openlicensd/actions/workflows/ci.yml) to find the version and both digests. The version is `0.0.0-dev.g<FULL_COMMIT_SHA>`, using the final commit of the push.
+After a push to `main` changes the server, UI, chart, or build configuration and passes CI, the **Publish development build** job publishes a Linux amd64/arm64 image and a matching Helm chart to GHCR. Open that job's summary in [GitHub Actions](https://github.com/alvarorg14/openlicensd/actions/workflows/ci.yml) to find the version and both digests.
+
+The version is `X.Y.Z-dev.g<FULL_COMMIT_SHA>`. The base is the most recently published stable server release when CI was first triggered, and the SHA is the final commit of the push. Drafts, prereleases, and Go SDK releases are excluded. Publication requires a stable server release.
 
 Copy the version from the summary and use it in a test environment:
 
 ```bash
-VERSION=0.0.0-dev.g0123456789abcdef0123456789abcdef01234567
+VERSION=1.0.0-dev.g0123456789abcdef0123456789abcdef01234567
 docker pull "ghcr.io/alvarorg14/openlicensd:${VERSION}"
 
 helm upgrade --install openlicensd-dev oci://ghcr.io/alvarorg14/charts/openlicensd \
