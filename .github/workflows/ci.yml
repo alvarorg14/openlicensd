@@ -410,7 +410,7 @@ jobs:
       publish: ${{ steps.changes.outputs.publish }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -458,7 +458,7 @@ jobs:
       CHART: ghcr.io/alvarorg14/charts/openlicensd
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
