@@ -2564,7 +2564,7 @@ components:
       schema:
         type: string
         format: uuid
-      description: Filter by actor user ID (session-authenticated actions only)
+      description: Filter session-authenticated actions by actor user ID, including events from deleted users.
     AuditEventFrom:
       name: from
       in: query
@@ -2991,9 +2991,11 @@ components:
         actor_user_id:
           type: ["string", "null"]
           format: uuid
+          description: User ID at the time of the action, retained after user deletion.
         actor_token_id:
           type: ["string", "null"]
           format: uuid
+          description: API token ID at the time of the action, retained after token deletion.
         actor_name:
           type: string
         actor_email:
