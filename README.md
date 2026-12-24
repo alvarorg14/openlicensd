@@ -118,7 +118,7 @@ built-in billing, or client SDKs beyond Go.
 - Optional Harbor registry credentials endpoint (short-lived robot accounts)
 - Optional OIDC SSO for admin login (Google, Entra ID, Keycloak, Okta, GitLab, and other providers)
 - **API tokens** — scoped, revocable Bearer credentials for CI, Terraform, and other automation
-- **Audit log** — append-only record of admin mutations (who, what, when, IP) for compliance
+- **Audit log** — append-only record of admin mutations (who, what, when, IP) that preserves actor IDs after user or API token deletion
 - Single binary distribution with embedded UI (published releases: Linux amd64/arm64; see [docs/deployment.md](docs/deployment.md#platforms))
 - PostgreSQL storage with automatic migrations
 - Prometheus metrics on a dedicated listener (`/metrics` on `:9090` by default), including bounded OIDC flow outcomes

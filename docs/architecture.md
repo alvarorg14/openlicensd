@@ -164,7 +164,7 @@ Only the SHA-256 hash of the API token is stored.
 
 ### `audit_events` table
 
-Append-only audit trail of successful admin mutations. Rows are never updated through the API; database triggers reject `UPDATE` and `DELETE` statements unless the server sets a session-local prune flag inside a retention transaction.
+Append-only audit trail of successful admin mutations. Database triggers reject updates and allow deletions only when the server sets the prune flag inside a retention transaction. Audit events retain their actor IDs when a user or API token is deleted.
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -174,8 +174,8 @@ Append-only audit trail of successful admin mutations. Rows are never updated th
 | `resource_type` | `TEXT` | Target resource type |
 | `resource_id` | `UUID` | Nullable FK to the affected resource |
 | `resource_label` | `TEXT` | Human-readable resource name at time of action |
-| `actor_user_id` | `UUID` | Nullable FK to `users` (`ON DELETE SET NULL`) |
-| `actor_token_id` | `UUID` | Nullable FK to `api_tokens` (`ON DELETE SET NULL`) |
+| `actor_user_id` | `UUID` | Nullable snapshot of the user ID at the time of the action |
+| `actor_token_id` | `UUID` | Nullable snapshot of the API token ID at the time of the action |
 | `actor_name` | `TEXT` | Denormalized actor display name |
 | `actor_email` | `TEXT` | Denormalized actor email (session auth only) |
 | `actor_role` | `TEXT` | Role at time of action |

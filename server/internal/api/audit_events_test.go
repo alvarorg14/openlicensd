@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -14,12 +16,15 @@ func TestAuditEventOnProductCreateSession(t *testing.T) {
 	env := setupTestEnv(t)
 	handler := env.Handler
 	adminCookies := login(t, handler, env.Email, env.Password)
+	operator := createAPIUser(t, handler, adminCookies, "audit-operator", "operator")
+	operatorID := operator["id"].(string)
+	operatorCookies := login(t, handler, operator["email"].(string), "valid-pass")
 
 	productCode := fmt.Sprintf("audit-product-%d", time.Now().UnixNano())
 	createResp := doJSON(t, handler, http.MethodPost, "/api/v1/products", map[string]any{
 		"name": "Audit Product",
 		"code": productCode,
-	}, adminCookies)
+	}, operatorCookies)
 	if createResp.Code != http.StatusCreated {
 		t.Fatalf("create product status=%d body=%s", createResp.Code, createResp.Body.String())
 	}
@@ -29,21 +34,8 @@ func TestAuditEventOnProductCreateSession(t *testing.T) {
 		t.Fatalf("decode product: %v", err)
 	}
 
-	listResp := doJSON(t, handler, http.MethodGet, "/api/v1/audit-events?action=product.create&search=Audit+Product", nil, adminCookies)
-	if listResp.Code != http.StatusOK {
-		t.Fatalf("list audit events status=%d body=%s", listResp.Code, listResp.Body.String())
-	}
-
-	var page map[string]any
-	if err := json.Unmarshal(listResp.Body.Bytes(), &page); err != nil {
-		t.Fatalf("decode audit list: %v", err)
-	}
-	items, ok := page["items"].([]any)
-	if !ok || len(items) == 0 {
-		t.Fatalf("expected audit events for product create, got %#v", page["items"])
-	}
-
-	event := items[0].(map[string]any)
+	auditPath := "/api/v1/audit-events?action=product.create&actor_user_id=" + operatorID
+	event := requireSingleAuditEvent(t, doJSON(t, handler, http.MethodGet, auditPath, nil, adminCookies))
 	if event["action"] != "product.create" {
 		t.Fatalf("action=%v want product.create", event["action"])
 	}
@@ -56,11 +48,24 @@ func TestAuditEventOnProductCreateSession(t *testing.T) {
 	if event["auth_method"] != "session" {
 		t.Fatalf("auth_method=%v want session", event["auth_method"])
 	}
-	if event["actor_user_id"] == nil {
-		t.Fatal("expected actor_user_id for session auth")
+	if event["actor_user_id"] != operatorID {
+		t.Fatalf("actor_user_id=%v want %s", event["actor_user_id"], operatorID)
 	}
 	if event["actor_email"] == nil {
 		t.Fatal("expected actor_email for session auth")
+	}
+
+	deleteResp := doJSON(t, handler, http.MethodDelete, "/api/v1/users/"+operatorID, nil, adminCookies)
+	if deleteResp.Code != http.StatusNoContent {
+		t.Fatalf("delete user with audit history status=%d body=%s", deleteResp.Code, deleteResp.Body.String())
+	}
+	meResp := doJSON(t, handler, http.MethodGet, "/api/v1/auth/me", nil, operatorCookies)
+	if meResp.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted user's session status=%d want 401", meResp.Code)
+	}
+	afterDeletion := requireSingleAuditEvent(t, doJSON(t, handler, http.MethodGet, auditPath, nil, adminCookies))
+	if !reflect.DeepEqual(event, afterDeletion) {
+		t.Fatalf("audit event changed after user deletion: before=%v after=%v", event, afterDeletion)
 	}
 }
 
@@ -72,7 +77,7 @@ func TestAuditEventOnProductCreateBearerToken(t *testing.T) {
 
 	productCode := fmt.Sprintf("audit-bearer-%d", time.Now().UnixNano())
 	createResp := doJSONWithToken(t, handler, http.MethodPost, "/api/v1/products", map[string]any{
-		"name": "Bearer Product",
+		"name": productCode,
 		"code": productCode,
 	}, operatorToken)
 	if createResp.Code != http.StatusCreated {
@@ -80,28 +85,16 @@ func TestAuditEventOnProductCreateBearerToken(t *testing.T) {
 	}
 
 	adminToken := createTestAPIToken(t, env.Store, "audit-admin-"+fmt.Sprint(time.Now().UnixNano()), store.RoleAdmin)
-	listResp := doJSONWithToken(t, handler, http.MethodGet, "/api/v1/audit-events?action=product.create&search=Bear", nil, adminToken)
-	if listResp.Code != http.StatusOK {
-		t.Fatalf("list audit events status=%d body=%s", listResp.Code, listResp.Body.String())
-	}
-
-	var page map[string]any
-	if err := json.Unmarshal(listResp.Body.Bytes(), &page); err != nil {
-		t.Fatalf("decode audit list: %v", err)
-	}
-	items := page["items"].([]any)
-	if len(items) == 0 {
-		t.Fatal("expected audit event for bearer product create")
-	}
-
-	event := items[0].(map[string]any)
+	auditPath := "/api/v1/audit-events?action=product.create&search=" + productCode
+	event := requireSingleAuditEvent(t, doJSONWithToken(t, handler, http.MethodGet, auditPath, nil, adminToken))
 	if event["auth_method"] != "api_token" {
 		t.Fatalf("auth_method=%v want api_token", event["auth_method"])
 	}
 	if event["actor_user_id"] != nil {
 		t.Fatalf("actor_user_id=%v want null for api token", event["actor_user_id"])
 	}
-	if event["actor_token_id"] == nil {
+	tokenID, ok := event["actor_token_id"].(string)
+	if !ok || tokenID == "" {
 		t.Fatal("expected actor_token_id for api token auth")
 	}
 	prefix, _ := event["actor_token_prefix"].(string)
@@ -111,6 +104,37 @@ func TestAuditEventOnProductCreateBearerToken(t *testing.T) {
 	if prefix != operatorToken[:13] {
 		t.Fatalf("actor_token_prefix=%q want %q", prefix, operatorToken[:13])
 	}
+
+	adminCookies := login(t, handler, env.Email, env.Password)
+	deleteResp := doJSON(t, handler, http.MethodDelete, "/api/v1/api-tokens/"+tokenID, nil, adminCookies)
+	if deleteResp.Code != http.StatusNoContent {
+		t.Fatalf("delete API token with audit history status=%d body=%s", deleteResp.Code, deleteResp.Body.String())
+	}
+	meResp := doJSONWithToken(t, handler, http.MethodGet, "/api/v1/auth/me", nil, operatorToken)
+	if meResp.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted API token status=%d want 401", meResp.Code)
+	}
+	afterDeletion := requireSingleAuditEvent(t, doJSONWithToken(t, handler, http.MethodGet, auditPath, nil, adminToken))
+	if !reflect.DeepEqual(event, afterDeletion) {
+		t.Fatalf("audit event changed after token deletion: before=%v after=%v", event, afterDeletion)
+	}
+}
+
+func requireSingleAuditEvent(t *testing.T, resp *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	if resp.Code != http.StatusOK {
+		t.Fatalf("list audit events status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode audit list: %v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("expected one audit event, got %d", len(page.Items))
+	}
+	return page.Items[0]
 }
 
 func TestAuditEventListRequiresAdmin(t *testing.T) {
