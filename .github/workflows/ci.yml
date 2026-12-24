@@ -294,6 +294,9 @@ jobs:
       - name: Template chart
         run: helm template test charts/openlicensd -f charts/openlicensd/ci/test-values.yaml > /dev/null
 
+      - name: Validate Helm install examples and secret modes
+        run: bash tests/helm-install-examples.sh
+
       - name: Validate Compose OIDC environment files
         run: bash tests/compose-oidc.sh
 
