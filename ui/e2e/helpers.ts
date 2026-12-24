@@ -156,7 +156,8 @@ export async function createLicense(
   page: Page,
   productName: string,
   policyName: string,
-  licenseLabel: string
+  licenseLabel: string,
+  maxActivations?: number
 ): Promise<string> {
   await page.goto('/licenses')
   await page.getByRole('button', { name: 'Create license' }).click()
@@ -164,6 +165,10 @@ export async function createLicense(
   await fillInput(licenseDialog.getByRole('textbox', { name: /^Label/ }), licenseLabel)
   await selectMenuOption(page, 'Select a product', productName, licenseDialog)
   await selectMenuOption(page, 'Select a policy', policyName, licenseDialog)
+  if (maxActivations !== undefined) {
+    await licenseDialog.getByRole('checkbox', { name: 'Use policy activation limit' }).uncheck()
+    await licenseDialog.getByRole('spinbutton', { name: /^Max activations/ }).fill(String(maxActivations))
+  }
   await submitDialog(licenseDialog, 'Create')
 
   const licenseKeyInput = page.getByLabel('License key')
@@ -176,7 +181,8 @@ export async function createLicense(
 
 export async function createProductPolicyLicense(
   page: Page,
-  suffix: number = uniqueSuffix()
+  suffix: number = uniqueSuffix(),
+  maxActivations?: number
 ): Promise<LicenseFixture> {
   const productName = `E2E Product ${suffix}`
   const productCode = `e2e-${suffix}`
@@ -185,7 +191,7 @@ export async function createProductPolicyLicense(
 
   await createProduct(page, productName, productCode)
   await createPolicy(page, productName, policyName)
-  const licenseKey = await createLicense(page, productName, policyName, licenseLabel)
+  const licenseKey = await createLicense(page, productName, policyName, licenseLabel, maxActivations)
 
   return {
     productName,
@@ -206,8 +212,9 @@ export function licenseRow(page: Page, rowLabel: string) {
 }
 
 export async function confirmModal(page: Page, confirmLabel: string): Promise<void> {
-  const dialog = page.getByRole('dialog')
+  const confirmButton = page.getByRole('button', { name: confirmLabel, exact: true })
+  const dialog = page.getByRole('dialog').filter({ has: confirmButton })
   await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: confirmLabel, exact: true }).click()
+  await submitDialog(dialog, confirmLabel)
   await expect(dialog).toBeHidden()
 }
