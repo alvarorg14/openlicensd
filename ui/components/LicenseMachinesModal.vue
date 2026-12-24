@@ -59,6 +59,7 @@
               </UTooltip>
               <UTooltip text="Release">
                 <UButton
+                  aria-label="Release machine"
                   color="error"
                   variant="ghost"
                   size="xs"
