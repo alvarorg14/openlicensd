@@ -1,0 +1,12 @@
+# Harbor example from docs/deployment.md, with credentials for rendering only.
+config:
+  harbor:
+    enabled: true
+    url: https://harbor.example.com
+    projects: myproject,another-project
+    robotDurationDays: 1
+
+secret:
+  data:
+    harborAdminUsername: admin
+    harborAdminPassword: ci-harbor-password

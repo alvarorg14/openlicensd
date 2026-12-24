@@ -1,0 +1,13 @@
+# Ingress and TLS example from docs/deployment.md.
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: licenses.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: openlicensd-tls
+      hosts:
+        - licenses.example.com
