@@ -2,8 +2,8 @@
   "name": "openlicensd-ui-typecheck",
   "private": true,
   "devDependencies": {
-    "typescript": "npm:typescript-native-bridge@6.0.3-bridge.23.tsgo.7.0.2",
-    "vue-tsc": "3.4.1"
+    "typescript": "npm:typescript-native-bridge@6.0.3-tsgo.7.1.2.bridge.2",
+    "vue-tsc": "3.4.4"
   },
   "overrides": {
     "typescript": "$typescript"
