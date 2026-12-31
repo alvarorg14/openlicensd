@@ -3,7 +3,7 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "packageManager": "npm@12.2.1",
+  "packageManager": "npm@12.2.3",
   "scripts": {
     "dev": "nuxt dev",
     "build": "nuxt generate",
@@ -33,6 +33,6 @@
     "@nuxt/ui": {
       "typescript": "$typescript"
     },
-    "ts-api-utils": "3.0.0-rc.1"
+    "ts-api-utils": "3.0.0-rc.2"
   }
 }
